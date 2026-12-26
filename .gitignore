@@ -1,0 +1,10 @@
+iMedia/build/
+target/
+__pycache__/
+*.pyc
+*.exe
+*.asi
+*.obj
+*.lib
+*.exp
+*.pdb
