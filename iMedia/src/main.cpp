@@ -4373,7 +4373,7 @@ bool query_netease_yrc_lyrics(const std::string& artist, const std::string& titl
 
     const std::string q_str = artist.empty() ? strip_feat(title) : (artist + " " + strip_feat(title));
     std::wstring spath = L"/api/search/get?s=" + url_encode_w(q_str) + L"&type=1&limit=6";
-    const wchar_t* hdrs = L"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\nReferer: https://music.163.com/\r\n";
+    const wchar_t* hdrs = L"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\nReferer: https://music.163.com/\r\nCookie: os=pc; appver=2.9.7\r\n";
     std::vector<uint8_t> sresp;
     if (!download_url_bytes_hdrs(L"music.163.com", spath.c_str(), hdrs, sresp) || sresp.empty()) return false;
     const std::string sjs(sresp.begin(), sresp.end());
@@ -4382,9 +4382,8 @@ bool query_netease_yrc_lyrics(const std::string& artist, const std::string& titl
     sp = sjs.find('[', sp);
     if (sp == std::string::npos) return false;
 
-    uint64_t best_id = 0;
-    unsigned best_dur_sec = 0;
-    double best_score = -1.0;
+    struct NeCand { uint64_t id; unsigned dur_sec; double score; };
+    std::vector<NeCand> cands;
     size_t cur = sp + 1;
     int seen = 0;
     while (cur < sjs.size() && seen < 8) {
@@ -4417,34 +4416,44 @@ bool query_netease_yrc_lyrics(const std::string& artist, const std::string& titl
         double dur_diff = (hint_sec > 0 && sdur_ms >= 5000) ? std::fabs(double(sdur_ms) / 1000.0 - double(hint_sec)) : 1.0;
         if (hint_sec > 0 && sdur_ms >= 5000 && dur_diff > 7.5) continue;
         double sc = (nt == want_t ? 20.0 : 10.0) - dur_diff;
-        if (sc > best_score) {
-            best_score = sc;
-            best_id = sid;
-            best_dur_sec = (sdur_ms >= 5000) ? static_cast<unsigned>((sdur_ms + 500ULL) / 1000ULL) : 0u;
+        unsigned dsec = (sdur_ms >= 5000) ? static_cast<unsigned>((sdur_ms + 500ULL) / 1000ULL) : 0u;
+        cands.push_back({sid, dsec, sc});
+    }
+    if (cands.empty()) return false;
+    std::stable_sort(cands.begin(), cands.end(), [](const NeCand& a, const NeCand& b) {
+        return a.score > b.score;
+    });
+
+    std::string yrc_raw;
+    unsigned best_dur_sec = 0;
+    const size_t max_try = std::min<size_t>(cands.size(), 2u);
+    for (size_t ci = 0; ci < max_try; ++ci) {
+        std::wstring lpath = L"/api/song/lyric?id=" + std::to_wstring(cands[ci].id) + L"&lv=1&yv=1";
+        std::vector<uint8_t> lresp;
+        if (!download_url_bytes_hdrs(L"music.163.com", lpath.c_str(), hdrs, lresp) || lresp.empty()) continue;
+        const std::string ljs(lresp.begin(), lresp.end());
+        size_t yp = ljs.find("\"yrc\"");
+        if (yp == std::string::npos) continue;
+        size_t yos = ljs.find('{', yp);
+        if (yos == std::string::npos) continue;
+        int dep = 0; bool ins = false; size_t yoe = ljs.size();
+        for (size_t p = yos; p < ljs.size(); ++p) {
+            char c = ljs[p];
+            if (ins) { if (c == '\\' && p + 1 < ljs.size()) ++p; else if (c == '"') ins = false; continue; }
+            if (c == '"') ins = true;
+            else if (c == '{') ++dep;
+            else if (c == '}' && --dep == 0) { yoe = p + 1; break; }
+        }
+        if (yoe <= yos) continue;
+        std::string cand_yrc = json_field_multiline(ljs.substr(yos, yoe - yos), "lyric");
+        if (cand_yrc.size() >= 16) {
+            yrc_raw = std::move(cand_yrc);
+            best_dur_sec = cands[ci].dur_sec;
+            break;
         }
     }
-    if (best_id == 0) return false;
-    if (out_matched_dur_sec) *out_matched_dur_sec = best_dur_sec;
-
-    std::wstring lpath = L"/api/song/lyric?id=" + std::to_wstring(best_id) + L"&lv=1&yv=1";
-    std::vector<uint8_t> lresp;
-    if (!download_url_bytes_hdrs(L"music.163.com", lpath.c_str(), hdrs, lresp) || lresp.empty()) return false;
-    const std::string ljs(lresp.begin(), lresp.end());
-    size_t yp = ljs.find("\"yrc\"");
-    if (yp == std::string::npos) return false;
-    size_t yos = ljs.find('{', yp);
-    if (yos == std::string::npos) return false;
-    int dep = 0; bool ins = false; size_t yoe = ljs.size();
-    for (size_t p = yos; p < ljs.size(); ++p) {
-        char c = ljs[p];
-        if (ins) { if (c == '\\' && p + 1 < ljs.size()) ++p; else if (c == '"') ins = false; continue; }
-        if (c == '"') ins = true;
-        else if (c == '{') ++dep;
-        else if (c == '}' && --dep == 0) { yoe = p + 1; break; }
-    }
-    if (yoe <= yos) return false;
-    const std::string yrc_raw = json_field_multiline(ljs.substr(yos, yoe - yos), "lyric");
     if (yrc_raw.size() < 16) return false;
+    if (out_matched_dur_sec) *out_matched_dur_sec = best_dur_sec;
 
     // Build uncensored word table from Musixmatch LRC (if available) to restore explicit words masked with '*'
     struct UncWord {
@@ -4544,11 +4553,19 @@ bool query_netease_yrc_lyrics(const std::string& artist, const std::string& titl
             std::string ttxt = (next_lp == std::string::npos) ? ln.substr(rp + 1) : ln.substr(rp + 1, next_lp - rp - 1);
             cur_p = (next_lp == std::string::npos) ? ln.size() : next_lp;
 
-            // Normalize curly apostrophes ’ -> '
-            for (size_t qi = 0; qi + 2 < ttxt.size(); ++qi) {
-                if ((unsigned char)ttxt[qi] == 0xE2 && (unsigned char)ttxt[qi + 1] == 0x80 &&
-                    ((unsigned char)ttxt[qi + 2] == 0x99 || (unsigned char)ttxt[qi + 2] == 0x98)) {
-                    ttxt.replace(qi, 3, "'");
+            // Normalize curly apostrophes, Unicode thin/en spaces (\u2000..\u200A, NBSP), and full-width parens
+            for (size_t qi = 0; qi < ttxt.size(); ++qi) {
+                const unsigned char b0 = (unsigned char)ttxt[qi];
+                if (b0 == 0xC2 && qi + 1 < ttxt.size() && (unsigned char)ttxt[qi + 1] == 0xA0) {
+                    ttxt.replace(qi, 2, " ");
+                } else if (b0 == 0xE2 && qi + 2 < ttxt.size() && (unsigned char)ttxt[qi + 1] == 0x80) {
+                    const unsigned char b2 = (unsigned char)ttxt[qi + 2];
+                    if (b2 == 0x99 || b2 == 0x98) ttxt.replace(qi, 3, "'");
+                    else if (b2 >= 0x80 && b2 <= 0x8A) ttxt.replace(qi, 3, " ");
+                } else if (b0 == 0xEF && qi + 2 < ttxt.size() && (unsigned char)ttxt[qi + 1] == 0xBC) {
+                    const unsigned char b2 = (unsigned char)ttxt[qi + 2];
+                    if (b2 == 0x88) ttxt.replace(qi, 3, "(");
+                    else if (b2 == 0x89) ttxt.replace(qi, 3, ")");
                 }
             }
             for (unsigned char ch : ttxt) {
@@ -4664,6 +4681,308 @@ bool query_netease_yrc_lyrics(const std::string& artist, const std::string& titl
     }
     return !out_lines.empty();
 }
+// Primary Tier-2 word/syllable-synced lyrics provider: official Apple Music TTML / LyricsPlus syllable timing
+// (zero API key, zero Musixmatch 403 WAF rate-limit blocks, true syllable-level prefill, 100% uncensored!).
+bool query_apple_lyricsplus(const std::string& artist, const std::string& title, unsigned hint_sec,
+                            std::vector<LyricsLineRaw>& out_lines,
+                            std::vector<LyricWordRaw>& out_words,
+                            std::string& out_lrc,
+                            std::string* out_src_tag = nullptr) {
+    out_lines.clear();
+    out_words.clear();
+    if (out_src_tag) out_src_tag->clear();
+    if (title.empty()) return false;
+
+    auto clean_q = [](std::string s) {
+        // Normalize curly apostrophes/quotes to ASCII so queries match reliably
+        for (size_t i = 0; i + 2 < s.size(); ++i) {
+            if ((unsigned char)s[i] == 0xE2 && (unsigned char)s[i + 1] == 0x80 &&
+                ((unsigned char)s[i + 2] == 0x99 || (unsigned char)s[i + 2] == 0x98)) {
+                s.replace(i, 3, "'");
+            }
+        }
+        return trim_copy(s);
+    };
+    auto strip_feat = [](std::string s) {
+        for (const char* tag : {" (feat.", " (ft.", " [feat.", " [ft.", " (with ", " - Single", " - Remastered"}) {
+            std::string low = s;
+            for (char& c : low) c = (char)std::tolower((unsigned char)c);
+            std::string tlow = tag;
+            for (char& c : tlow) c = (char)std::tolower((unsigned char)c);
+            auto p = low.find(tlow);
+            if (p != std::string::npos && p >= 2) s = trim_copy(s.substr(0, p));
+        }
+        return s;
+    };
+    auto lp_str = [](const std::string& obj, const char* key) -> std::string {
+        std::string kpat = std::string("\"") + key + "\"";
+        size_t p = obj.find(kpat);
+        if (p == std::string::npos) return {};
+        p += kpat.size();
+        while (p < obj.size() && (obj[p] == ' ' || obj[p] == '\t' || obj[p] == ':')) ++p;
+        if (p >= obj.size() || obj[p] != '"') return {};
+        ++p;
+        std::string raw;
+        for (; p < obj.size(); ++p) {
+            if (obj[p] == '\\' && p + 1 < obj.size()) {
+                raw.push_back(obj[p]);
+                raw.push_back(obj[++p]);
+            } else if (obj[p] == '"') {
+                break;
+            } else {
+                raw.push_back(obj[p]);
+            }
+        }
+        return json_unescape(raw);
+    };
+    auto lp_u64 = [](const std::string& obj, const char* key, bool& found) -> uint64_t {
+        found = false;
+        std::string kpat = std::string("\"") + key + "\"";
+        size_t p = obj.find(kpat);
+        if (p == std::string::npos) return 0;
+        p += kpat.size();
+        while (p < obj.size() && (obj[p] == ' ' || obj[p] == '\t' || obj[p] == ':')) ++p;
+        if (p >= obj.size() || obj[p] < '0' || obj[p] > '9') return 0;
+        found = true;
+        uint64_t v = 0;
+        while (p < obj.size() && obj[p] >= '0' && obj[p] <= '9') {
+            v = v * 10 + (uint64_t)(obj[p] - '0');
+            ++p;
+        }
+        return v;
+    };
+    auto find_matching = [](const std::string& s, size_t open_pos, char open_ch, char close_ch) -> size_t {
+        int dep = 0;
+        bool ins = false;
+        for (size_t p = open_pos; p < s.size(); ++p) {
+            char c = s[p];
+            if (ins) {
+                if (c == '\\' && p + 1 < s.size()) ++p;
+                else if (c == '"') ins = false;
+                continue;
+            }
+            if (c == '"') ins = true;
+            else if (c == open_ch) ++dep;
+            else if (c == close_ch && --dep == 0) return p + 1;
+        }
+        return std::string::npos;
+    };
+    auto is_credit_header_line = [](const std::string& txt, uint32_t beg_ms) -> bool {
+        if (beg_ms >= 8000u) return false;
+        // Filter QQ Music intro metadata/credit lines (e.g. "Title - Artist1/Artist2", "Writer1/Writer2/Writer3", "词：", "曲：")
+        if (txt.find("\xE8\xAF\x8D\xEF\xBC\x9A") != std::string::npos || // 词：
+            txt.find("\xE6\x9B\xB2\xEF\xBC\x9A") != std::string::npos || // 曲：
+            txt.find("\xE7\xBC\x96\xE6\x9B\xB2") != std::string::npos || // 编曲
+            txt.find("\xE4\xBD\x9C\xE8\xAF\x8D") != std::string::npos || // 作词
+            txt.find("\xE4\xBD\x9C\xE6\x9B\xB2") != std::string::npos) { // 作曲
+            return true;
+        }
+        size_t slashes = 0;
+        for (char c : txt) { if (c == '/') ++slashes; }
+        if (slashes >= 2) return true;
+        if (beg_ms == 0u && txt.find(" - ") != std::string::npos) return true;
+        return false;
+    };
+
+    const std::string qa = clean_q(artist);
+    const std::string qt = clean_q(strip_feat(title));
+    if (qt.empty()) return false;
+
+    const wchar_t* hdrs = L"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36\r\nAccept: application/json\r\n";
+
+    // Two-pass query against LyricsPlus:
+    //  Pass 0: "&source=apple" — gets official Apple Music Studio TTML first (cleanest syllable timing,
+    //          zero QQ credit lines, works even when duration=0!).
+    //  Pass 1: default (no &source= restriction) — searches Apple + Lyrics+ (Apple fused w/ QQ) + Deezer +
+    //          QQ + Musixmatch-word! Unlocks word-by-word syllables on tracks where Apple alone only had type=Line or 404!
+    for (int pass = 0; pass < 2; ++pass) {
+        std::wstring path = L"/v2/lyrics/get?title=" + url_encode_w(qt);
+        if (!qa.empty()) path += L"&artist=" + url_encode_w(qa);
+        if (hint_sec > 0) path += L"&duration=" + std::to_wstring(hint_sec);
+        if (pass == 0) path += L"&source=apple";
+
+        std::vector<uint8_t> resp;
+        DWORD http_st = 0;
+        if (!download_url_bytes_hdrs_status(L"lyricsplus.binimum.org", path.c_str(), hdrs, resp, &http_st) || resp.empty()) {
+            continue;
+        }
+        const std::string js(resp.begin(), resp.end());
+        const std::string ltype = lp_str(js, "type");
+        // Skip unsynced plain responses (type="None", e.g. Fuel - Shimmer) so we never emit fake [00:00.00] LRC!
+        if (ltype != "Word" && ltype != "Syllable" && ltype != "Line") continue;
+
+        size_t lp = js.find("\"lyrics\"");
+        if (lp == std::string::npos) continue;
+        size_t arr_s = js.find('[', lp);
+        if (arr_s == std::string::npos) continue;
+        size_t arr_e = find_matching(js, arr_s, '[', ']');
+        if (arr_e == std::string::npos || arr_e <= arr_s + 2) continue;
+
+        const bool want_word = (ltype == "Word" || ltype == "Syllable");
+        const std::string meta_src = lp_str(js, "source");
+        out_lines.clear();
+        out_words.clear();
+        std::string lrc_acc;
+        size_t cur = arr_s + 1;
+        while (cur < arr_e && out_lines.size() < 220) {
+            size_t os = js.find('{', cur);
+            if (os == std::string::npos || os >= arr_e) break;
+            size_t oe = find_matching(js, os, '{', '}');
+            if (oe == std::string::npos || oe > arr_e) break;
+            cur = oe;
+
+            std::string lobj = js.substr(os, oe - os);
+            // Check line-level isBackground ONLY outside "syllabus":[...] (inside "element" or top-level),
+            // never matching a single background ad-lib syllable inside a main vocal line!
+            size_t sy_k = lobj.find("\"syllabus\"");
+            size_t sy_s = (sy_k != std::string::npos) ? lobj.find('[', sy_k) : std::string::npos;
+            size_t sy_e = (sy_s != std::string::npos) ? find_matching(lobj, sy_s, '[', ']') : std::string::npos;
+            auto has_bg_true = [](const std::string& s, size_t from, size_t to) -> bool {
+                if (from >= to || to > s.size()) return false;
+                size_t p1 = s.find("\"isBackground\":true", from);
+                if (p1 != std::string::npos && p1 < to) return true;
+                size_t p2 = s.find("\"isBackground\": true", from);
+                return (p2 != std::string::npos && p2 < to);
+            };
+            const bool line_is_bg = (sy_s != std::string::npos && sy_e != std::string::npos)
+                ? (has_bg_true(lobj, 0, sy_s) || has_bg_true(lobj, sy_e, lobj.size()))
+                : has_bg_true(lobj, 0, lobj.size());
+            if (line_is_bg) continue;
+
+            bool has_lt = false, has_ld = false;
+            const uint32_t line_beg_ms = (uint32_t)lp_u64(lobj, "time", has_lt);
+            const uint32_t line_dur_ms = (uint32_t)lp_u64(lobj, "duration", has_ld);
+            if (!has_lt) continue;
+            const uint32_t line_end_ms = line_beg_ms + std::max<uint32_t>(180u, line_dur_ms);
+
+            bool parsed_syl = false;
+            if (want_word && sy_s != std::string::npos && sy_e != std::string::npos && sy_e > sy_s + 2) {
+                std::string full_txt;
+                std::vector<uint32_t> ch_beg, ch_end;
+                bool prev_sp = true;
+                size_t sc = sy_s + 1;
+                while (sc < sy_e) {
+                    size_t sos = lobj.find('{', sc);
+                    if (sos == std::string::npos || sos >= sy_e) break;
+                    size_t soe = find_matching(lobj, sos, '{', '}');
+                    if (soe == std::string::npos || soe > sy_e) break;
+                    sc = soe;
+                    std::string sobj = lobj.substr(sos, soe - sos);
+                    if (sobj.find("\"isBackground\":true") != std::string::npos ||
+                        sobj.find("\"isBackground\": true") != std::string::npos) {
+                        continue;
+                    }
+                    bool has_wt = false, has_wd = false;
+                    uint32_t wb = (uint32_t)lp_u64(sobj, "time", has_wt);
+                    uint32_t wd = (uint32_t)lp_u64(sobj, "duration", has_wd);
+                    if (!has_wt) wb = line_beg_ms;
+                    uint32_t we = wb + std::max<uint32_t>(25u, wd);
+                    std::string ttxt = lp_str(sobj, "text");
+                    for (size_t qi = 0; qi + 2 < ttxt.size(); ++qi) {
+                        if ((unsigned char)ttxt[qi] == 0xE2 && (unsigned char)ttxt[qi + 1] == 0x80 &&
+                            ((unsigned char)ttxt[qi + 2] == 0x99 || (unsigned char)ttxt[qi + 2] == 0x98)) {
+                            ttxt.replace(qi, 3, "'");
+                        }
+                    }
+                    for (unsigned char ch : ttxt) {
+                        if (ch == '~') ch = '-';
+                        if (ch == '\r' || ch == '\n' || ch == '\t' || ch == ' ') {
+                            if (!prev_sp) {
+                                full_txt.push_back(' ');
+                                ch_beg.push_back(wb);
+                                ch_end.push_back(we);
+                                prev_sp = true;
+                            }
+                        } else if (ch >= 0x20) {
+                            full_txt.push_back((char)ch);
+                            ch_beg.push_back(wb);
+                            ch_end.push_back(we);
+                            prev_sp = false;
+                        }
+                    }
+                }
+                while (!full_txt.empty() && full_txt.back() == ' ') {
+                    full_txt.pop_back();
+                    ch_beg.pop_back();
+                    ch_end.pop_back();
+                }
+                if (!full_txt.empty() && !is_credit_header_line(full_txt, line_beg_ms)) {
+                    if (has_any_censored_lyric_text(full_txt)) {
+                        restore_masked_profanity_stream(full_txt, ch_beg, ch_end);
+                    }
+                    size_t s0 = 0;
+                    while (s0 < full_txt.size() && out_lines.size() < 220) {
+                        while (s0 < full_txt.size() && full_txt[s0] == ' ') ++s0;
+                        if (s0 >= full_txt.size()) break;
+                        size_t s1 = lyric_wrap_split_pos(full_txt, s0);
+                        while (s1 > s0 && full_txt[s1 - 1] == ' ') --s1;
+                        if (s1 <= s0) break;
+                        if (s1 - s0 > 107) s1 = s0 + 107;
+
+                        const uint16_t line_idx = (uint16_t)out_lines.size();
+                        LyricsLineRaw litem{};
+                        litem.time_ms = ch_beg[s0];
+                        copy_str(litem.text, sizeof(litem.text), full_txt.substr(s0, s1 - s0));
+                        out_lines.push_back(litem);
+
+                        size_t k = s0;
+                        while (k < s1 && out_words.size() < 2400) {
+                            uint32_t wb = ch_beg[k];
+                            uint32_t we = std::min<uint32_t>(line_end_ms + 250u, ch_end[k]);
+                            size_t k_end = k + 1;
+                            while (k_end < s1 && ch_beg[k_end] == wb && ch_end[k_end] == ch_end[k]) ++k_end;
+                            while (k_end < s1 && full_txt[k_end] == ' ') {
+                                we = std::max<uint32_t>(we, ch_end[k_end]);
+                                ++k_end;
+                            }
+                            if (we <= wb) we = wb + 30u;
+                            out_words.push_back({line_idx, (uint16_t)(k_end - s0), wb, we});
+                            k = k_end;
+                        }
+                        s0 = s1;
+                    }
+                    parsed_syl = true;
+                }
+            }
+            if (!parsed_syl && !want_word) {
+                std::string ltxt = lp_str(lobj, "text");
+                for (size_t qi = 0; qi + 2 < ltxt.size(); ++qi) {
+                    if ((unsigned char)ltxt[qi] == 0xE2 && (unsigned char)ltxt[qi + 1] == 0x80 &&
+                        ((unsigned char)ltxt[qi + 2] == 0x99 || (unsigned char)ltxt[qi + 2] == 0x98)) {
+                        ltxt.replace(qi, 3, "'");
+                    }
+                }
+                ltxt = trim_copy(ltxt);
+                if (!ltxt.empty() && !is_credit_header_line(ltxt, line_beg_ms)) {
+                    char tbuf[32];
+                    const unsigned mm = line_beg_ms / 60000u;
+                    const unsigned ss = (line_beg_ms % 60000u) / 1000u;
+                    const unsigned cs = (line_beg_ms % 1000u) / 10u;
+                    std::snprintf(tbuf, sizeof(tbuf), "[%02u:%02u.%02u]", mm, ss, cs);
+                    lrc_acc += tbuf;
+                    lrc_acc += ltxt;
+                    lrc_acc.push_back('\n');
+                }
+            }
+        }
+        if (!out_lines.empty() && !out_words.empty()) {
+            if (out_src_tag) {
+                if (meta_src.find("Deezer") != std::string::npos) *out_src_tag = "deezer-syllable";
+                else if (meta_src.find("QQ") != std::string::npos && meta_src.find("Apple") != std::string::npos) *out_src_tag = "lyricsplus-syllable";
+                else if (meta_src.find("QQ") != std::string::npos) *out_src_tag = "qq-syllable";
+                else if (meta_src.find("Musixmatch") != std::string::npos) *out_src_tag = "lp-musixmatch-word";
+                else *out_src_tag = "apple-syllable";
+            }
+            return true;
+        }
+        out_lines.clear();
+        out_words.clear();
+        if (!lrc_acc.empty() && out_lrc.empty()) {
+            out_lrc = std::move(lrc_acc);
+        }
+    }
+    return false;
+}
 } // namespace
 
 void fetch_lyrics_for(const std::string& raw_artist, const std::string& raw_title, uint32_t hint_dur_ms = 0) {
@@ -4681,8 +5000,10 @@ void fetch_lyrics_for(const std::string& raw_artist, const std::string& raw_titl
         const bool dur_upgrade = same_track && hint_sec > 0 &&
             (s_last_lyrics_hint_sec == 0 ||
              std::abs(static_cast<int>(hint_sec) - static_cast<int>(s_last_lyrics_hint_sec)) >= 4);
-        // Only skip a late duration upgrade if the already-loaded synced lyrics already match the real song duration within +-3s!
-        if (same_track && dur_upgrade && g_artist_shm && g_artist_shm->lyrics_synced >= 1u &&
+        // Only skip a late duration upgrade if we ALREADY have Tier-2 word-synced lyrics matching the real song duration within +-3s!
+        // If we only had Tier-1 line-synced LRC (e.g. initial length 0 s prevented duration-matched LyricsPlus/Deezer syllable lookup),
+        // let dur_upgrade re-fetch so we upgrade cleanly to Tier-2 word-synced prefill!
+        if (same_track && dur_upgrade && g_artist_shm && g_artist_shm->lyrics_synced >= 2u &&
             g_artist_shm->lyrics_count > 0 && s_last_resolved_lyric_sec > 0 &&
             std::abs(static_cast<int>(s_last_resolved_lyric_sec) - static_cast<int>(hint_sec)) <= 3) {
             s_last_lyrics_hint_sec = hint_sec;
@@ -4734,8 +5055,35 @@ void fetch_lyrics_for(const std::string& raw_artist, const std::string& raw_titl
         if (const size_t comma_p = primary_artist.find(','); comma_p != std::string::npos && comma_p > 0) {
             primary_artist = trim_copy(primary_artist.substr(0, comma_p));
         }
-        // 1. Primary source: Musixmatch RichSync (word/syllable-level timestamps + exact vocal end te) & Musixmatch LRC
+        // 1. Primary Tier-2 source: Apple Music / Lyrics+ / Deezer / QQ Studio Syllable timing (via LyricsPlus —
+        //    true syllable prefill, zero API keys, zero Musixmatch 403 WAF blocks, 100% uncensored!)
+        std::string apple_lrc;
+        std::string lp_src_tag;
         if (!title.empty()) {
+            if (query_apple_lyricsplus(artist, title, hint_sec, parsed, parsed_words, apple_lrc, &lp_src_tag) && !parsed.empty()) {
+                is_synced = true;
+                is_word_synced = true;
+                matched_dur_sec = hint_sec;
+                src_tag = lp_src_tag.empty() ? "apple-syllable" : lp_src_tag.c_str();
+            } else if (!primary_artist.empty() && primary_artist != artist &&
+                       query_apple_lyricsplus(primary_artist, title, hint_sec, parsed, parsed_words, apple_lrc, &lp_src_tag) && !parsed.empty()) {
+                is_synced = true;
+                is_word_synced = true;
+                matched_dur_sec = hint_sec;
+                src_tag = lp_src_tag.empty() ? "apple-syllable" : lp_src_tag.c_str();
+            } else if (!full_collab_artist.empty() && full_collab_artist != artist && full_collab_artist != primary_artist &&
+                       query_apple_lyricsplus(full_collab_artist, title, hint_sec, parsed, parsed_words, apple_lrc, &lp_src_tag) && !parsed.empty()) {
+                is_synced = true;
+                is_word_synced = true;
+                matched_dur_sec = hint_sec;
+                src_tag = lp_src_tag.empty() ? "apple-syllable" : lp_src_tag.c_str();
+            }
+        }
+        if (lreq != g_lyrics_req_gen.load()) return;
+
+        // 2. Secondary Tier-2 source: Musixmatch RichSync (only called when Apple Music syllable sync wasn't available,
+        //    reducing Musixmatch calls by ~80% so it avoids AWS WAF 403 rate limits!)
+        if (parsed.empty() && !title.empty()) {
             query_musixmatch_lyrics(artist, title, hint_sec, parsed, parsed_words, mxm_rs_raw, synced, plain, &matched_dur_sec);
             if (parsed.empty() && !full_collab_artist.empty() && full_collab_artist != artist) {
                 query_musixmatch_lyrics(full_collab_artist, title, hint_sec, parsed, parsed_words, mxm_rs_raw, synced, plain, &matched_dur_sec);
@@ -4750,6 +5098,9 @@ void fetch_lyrics_for(const std::string& raw_artist, const std::string& raw_titl
                 src_tag = "musixmatch-richsync";
             } else if (!synced.empty()) {
                 src_tag = "musixmatch-lrc";
+            } else if (!apple_lrc.empty()) {
+                synced = apple_lrc;
+                src_tag = "apple-lrc";
             } else if (!plain.empty()) {
                 src_tag = "musixmatch-plain";
             }
@@ -4950,6 +5301,24 @@ void fetch_lyrics_for(const std::string& raw_artist, const std::string& raw_titl
             std::wstring path2 = L"/api/get?artist_name=" + url_encode_w(artist) + L"&track_name=" + url_encode_w(title);
             if (download_url_bytes(L"lrclib.net", path2.c_str(), js_b) && !js_b.empty()) {
                 try_parse(std::string(js_b.begin(), js_b.end()), false);
+            }
+        }
+        if (lreq != g_lyrics_req_gen.load()) return;
+
+        // 1a. If initial media player reported length=0s (so LyricsPlus default multi-source pass lacked duration),
+        //     and LRCLIB just resolved the real song duration, retry LyricsPlus WITH matched_dur_sec right now!
+        //     This unlocks Deezer / Lyrics+ (Apple+QQ) syllable sync on the very first load!
+        if (parsed.empty() && hint_sec == 0 && matched_dur_sec >= 5u && !title.empty()) {
+            std::string dummy_lrc;
+            if (query_apple_lyricsplus(artist, title, matched_dur_sec, parsed, parsed_words, dummy_lrc, &lp_src_tag) && !parsed.empty()) {
+                is_synced = true;
+                is_word_synced = true;
+                src_tag = lp_src_tag.empty() ? "apple-syllable" : lp_src_tag.c_str();
+            } else if (!primary_artist.empty() && primary_artist != artist &&
+                       query_apple_lyricsplus(primary_artist, title, matched_dur_sec, parsed, parsed_words, dummy_lrc, &lp_src_tag) && !parsed.empty()) {
+                is_synced = true;
+                is_word_synced = true;
+                src_tag = lp_src_tag.empty() ? "apple-syllable" : lp_src_tag.c_str();
             }
         }
         if (lreq != g_lyrics_req_gen.load()) return;

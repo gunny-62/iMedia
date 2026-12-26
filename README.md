@@ -34,7 +34,7 @@
 - **Seamless In-World Playback:** Listen through vehicle stereos, **Earbuds** on foot, nearby parked vehicles, or take over store, nightclub, and other public PA speakers across the world with **iHack**, with quick radio overlay controls while holding **`D-Pad Left`** (**`LT` / `RT`** for volume, **`X` / `B`** for previous/next track).
 
 ### Live Word-Synced Lyrics
-- **Real-Time Sync:** Full-screen **Musixmatch** word-by-word and line-synced lyrics with smooth line transitions and active-word fill animations (plus clean static lyrics fallback when unsynced).
+- **Real-Time Sync:** Full-screen word-by-word and line-synced lyrics with smooth line transitions and active-word fill animations (plus clean static lyrics fallback when unsynced).
 - **Seek to Lyric:** Scroll with **`D-Pad Up / Down`** or the **Mouse Wheel** and press **`A`** on any line to jump straight to that moment in the track.
 
 ### Equalizer, Spatial Acoustics & Haptics

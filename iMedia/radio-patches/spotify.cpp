@@ -720,6 +720,7 @@ void run()
     winrt::Windows::Foundation::DateTime prev_poll_tl_upd{};
     double prev_poll_tl_len_s = 0.0, prev_poll_tl_pos_s = 0.0;
     bool had_fresh_tl_this_song = false;
+    bool needs_initial_mid_lock = false; // True ONLY on initial mid-song attach; never let stale GSMTC teleport a freshly started song!
     winrt::Windows::Foundation::DateTime prev_fresh_tl_upd{};
     double prev_fresh_tl_pos_s = 0.0;
     ULONGLONG prev_fresh_tl_wall_ms = 0;
@@ -1097,6 +1098,7 @@ void run()
                         wall_pos_s = 0.0;
                         seek_hold_until = 0;
                         had_fresh_tl_this_song = false;
+                        needs_initial_mid_lock = false;
                         apple_seeked_this_song = false;
                         seek_gsmtc_guard_until = last_skip_cmd_ms + 3000ULL;
                         if (have_prev_poll_tl) {
@@ -1297,6 +1299,7 @@ void run()
                                     // Keep had_fresh_tl_this_song = true anchored at to_s so WinUI3's ~1.7s lagging
                                     // GSMTC TimelineProperties never yanks song_base_pos_s backwards after a lyric seek!
                                     had_fresh_tl_this_song = true;
+                                    needs_initial_mid_lock = false;
                                     prev_fresh_tl_upd = upd;
                                     prev_fresh_tl_pos_s = to_s;
                                     prev_fresh_tl_wall_ms = seek_tick;
@@ -1403,6 +1406,7 @@ void run()
                 //   widget Play/Pause toggle, and lyrics RichSync prefill!).
                 // - Only merge UIA timeline (`pos_s` / `len_s`) when UIA's song title matches GSMTC's current song title!
                 bool have_uia_pos = false;
+                bool apple_uia_scrub_detected = false;
                 double uia_pos_s = 0.0;
                 double uia_len_s = 0.0;
                 ULONGLONG uia_song_changed_ms = 0;
@@ -1428,6 +1432,9 @@ void run()
                                     uia_prev_obs_pos = ua.pos_s;
                                 } else if (std::fabs(d_uia) > 2.6) {
                                     // User manually dragged slider in foreground Apple Music window
+                                    if (uia_prev_obs_pos >= 0.0 && apple_uia_is_foreground()) {
+                                        apple_uia_scrub_detected = true;
+                                    }
                                     uia_prev_obs_pos = ua.pos_s;
                                     uia_natural_ticks = 2;
                                 }
@@ -1540,6 +1547,7 @@ void run()
                         uia_natural_ticks = 0;
                         apple_seeked_this_song = false;
                         had_fresh_tl_this_song = false;
+                        needs_initial_mid_lock = first_lock_on_source;
                         tl_consistent_drift_ticks = 0;
                         tl_last_drift_s = 0.0;
                         song_change_wall_ms = first_lock_on_source ? 0ULL : now_wall;
@@ -1553,6 +1561,7 @@ void run()
                             last_uia_raw_pos = uia_pos_s;
                             last_uia_move_ms = now_wall;
                             song_audio_anchored = true;
+                            needs_initial_mid_lock = false;
                         } else if (gsmtc_has_live_pos && first_lock_on_source) {
                             // Note: main.cpp ALREADY subtracts the exact live XApu + g_ring pipeline lag (~560 ms) via
                             // game_audio_audible_lag_ms(), and gsmtc_at_s ALREADY extrapolates tl.Position() by
@@ -1566,6 +1575,7 @@ void run()
                             wall_pos_s = song_base_pos_s;
                             last_uia_raw_pos = -1.0;
                             song_audio_anchored = true;
+                            needs_initial_mid_lock = false;
                         } else if (!first_lock_on_source && playing) {
                             double lead_s = 0.0;
                             if (g_in_helper || !spotcap_ok() || spotcap_failed()) {
@@ -1684,16 +1694,20 @@ void run()
                     const bool apple_desktop_fg = is_apple_smtc && apple_uia_is_foreground();
                     if (have_uia_pos) {
                         const double live_uia_s = uia_pos_s + (playing ? 0.05 : 0.0);
-                        // On Apple Music, ONLY let UIA re-anchor mid-song if the user actually focused Apple Music's
-                        // desktop window to scrub (prevents WinUI3's lagging LCDScrubber from yanking lyrics mid-song!).
-                        const bool allow_uia_reanchor = (!is_apple_smtc || !playing || !song_audio_anchored || apple_desktop_fg);
+                        // On Apple Music while playing, ONLY let UIA re-anchor on initial mid-song attach OR when the
+                        // user actually dragged the slider in the foreground Apple Music window (never on passive lag!).
+                        const bool allow_uia_reanchor = !is_apple_smtc || !playing || needs_initial_mid_lock ||
+                                                        (apple_desktop_fg && apple_uia_scrub_detected);
                         const double uia_snap_thresh = is_apple_smtc ? 3.5 : 3.2;
                         if (allow_uia_reanchor && now_wall >= seek_gsmtc_guard_until && std::fabs(live_uia_s - sample_pos_s) > uia_snap_thresh) {
+                            L("media: re-anchored playhead via UIA %.2fs -> %.2fs (init=%d fg=%d scrub=%d)",
+                              sample_pos_s, live_uia_s, (int)needs_initial_mid_lock, (int)apple_desktop_fg, (int)apple_uia_scrub_detected);
                             song_base_pos_s = live_uia_s;
                             spotcap_reset_song_elapsed();
                             sample_pos_s = song_base_pos_s;
                             frozen_cap_pos_s = sample_pos_s;
                             has_frozen_cap_pos = true;
+                            needs_initial_mid_lock = false;
                         }
                     } else if (gsmtc_has_live_pos) {
                         if (apple_seeked_this_song && now_wall >= seek_gsmtc_guard_until && upd != apple_seek_tl_upd) {
@@ -1715,7 +1729,7 @@ void run()
                             if (!playing) {
                                 // While paused, if GSMTC exposes a real non-zero paused timestamp that differs from our
                                 // frozen position (e.g. attached while app was minimized & paused mid-song), lock to it!
-                                if (raw_tl_pos_only_s > 0.05 && std::fabs(raw_tl_pos_only_s - sample_pos_s) > 1.05) {
+                                if (needs_initial_mid_lock && raw_tl_pos_only_s > 0.05 && std::fabs(raw_tl_pos_only_s - sample_pos_s) > 1.05) {
                                     song_base_pos_s = (tl_len_s > 0.5)
                                         ? std::clamp(raw_tl_pos_only_s, 0.0, tl_len_s)
                                         : raw_tl_pos_only_s;
@@ -1723,6 +1737,7 @@ void run()
                                     sample_pos_s = song_base_pos_s;
                                     frozen_cap_pos_s = sample_pos_s;
                                     has_frozen_cap_pos = true;
+                                    needs_initial_mid_lock = false;
                                 }
                             } else if (!had_fresh_tl_this_song) {
                                 if (raw_tl_pos_only_s > 0.05 || (valid_tl_age && dt_since_upd_s < 1.5)) {
@@ -1731,21 +1746,29 @@ void run()
                                     prev_fresh_tl_pos_s = raw_tl_pos_only_s;
                                     prev_fresh_tl_wall_ms = now_wall;
                                     tl_consistent_drift_ticks = 0;
-                                    // Lock mid-song attaches & paused-at-launch resumes to GSMTC (+0.05s WASAPI render buffer lead).
-                                    // Never override a track that started cleanly from 0:00 on our exact 48 kHz WASAPI sample counter
-                                    // unless GSMTC reports a real mid-song position (>1.85s discrepancy).
-                                    if (valid_tl_age && raw_tl_pos_only_s > 0.05) {
+                                    // CRITICAL: On Apple Music, ONLY snap to GSMTC on initial mid-song attach (needs_initial_mid_lock)!
+                                    // WinUI3 AppleMusic.exe frequently flushes the PREVIOUS track's old Position (e.g. 18.8s)
+                                    // 3-5 seconds after a song skip; snapping a freshly started track to that stale packet
+                                    // teleports lyrics forward mid-song! Trust our exact 48 kHz WASAPI clock instead.
+                                    const bool allow_first_tl_lock = (!is_apple_smtc || needs_initial_mid_lock);
+                                    if (allow_first_tl_lock && valid_tl_age && raw_tl_pos_only_s > 0.05) {
                                         const double est_wasapi_s = (tl_len_s > 0.5)
                                             ? std::clamp(gsmtc_at_s + 0.05, 0.0, tl_len_s)
                                             : (gsmtc_at_s + 0.05);
                                         const double lock_thresh_s = (song_base_pos_s < 0.05 && sample_pos_s < 6.0) ? (is_apple_smtc ? 2.85 : 1.85) : 1.05;
                                         if (std::fabs(est_wasapi_s - sample_pos_s) > lock_thresh_s) {
+                                            L("media: initial GSMTC playhead lock %.2fs -> %.2fs (apple=%d)",
+                                              sample_pos_s, est_wasapi_s, (int)is_apple_smtc);
                                             song_base_pos_s = est_wasapi_s;
                                             spotcap_reset_song_elapsed();
                                             sample_pos_s = song_base_pos_s;
                                             frozen_cap_pos_s = sample_pos_s;
                                             has_frozen_cap_pos = true;
+                                            needs_initial_mid_lock = false;
                                         }
+                                    }
+                                    if (is_apple_smtc && needs_initial_mid_lock) {
+                                        needs_initial_mid_lock = false;
                                     }
                                 }
                             } else if (upd != prev_fresh_tl_upd) {
@@ -1761,20 +1784,25 @@ void run()
                                 const double est_wasapi_s = (tl_len_s > 0.5)
                                     ? std::clamp(gsmtc_at_s + (playing ? 0.05 : 0.0), 0.0, tl_len_s)
                                     : (gsmtc_at_s + (playing ? 0.05 : 0.0));
-                                // On Apple Music while actively playing in-game (!apple_desktop_fg), trust our exact 48 kHz
-                                // WASAPI sample counter and NEVER let WinUI3's lagging/stale GSMTC bursts (including
-                                // bogus Position=0 packets!) yank lyrics backwards or reset them to line 0 mid-song!
-                                const bool allow_mid_gsmtc_yank = (!is_apple_smtc || !playing || !song_audio_anchored || apple_desktop_fg);
-                                if (allow_mid_gsmtc_yank && (desktop_restart || std::fabs(tl_jump_s) > 2.8)) {
-                                    song_base_pos_s = desktop_restart
+                                // On Apple Music while actively playing:
+                                //  - When in-game (!apple_desktop_fg): NEVER let GSMTC yank our exact 48 kHz WASAPI clock!
+                                //  - When Apple Music IS focused (apple_desktop_fg): ONLY re-anchor on a true discontinuous
+                                //    scrub jump (|tl_jump_s| > 3.5s or restart), NEVER on passive WinUI3 1.7-2.4s GSMTC lag!
+                                const bool allow_mid_gsmtc_jump = (!is_apple_smtc || !playing || apple_desktop_fg);
+                                const double jump_thresh_s = is_apple_smtc ? 3.5 : 2.8;
+                                if (allow_mid_gsmtc_jump && (desktop_restart || std::fabs(tl_jump_s) > jump_thresh_s)) {
+                                    const double new_pos_s = desktop_restart
                                         ? std::clamp(gsmtc_at_s + (playing ? 0.04 : 0.0), 0.0, est_wasapi_s)
                                         : est_wasapi_s;
+                                    L("media: re-anchored playhead via GSMTC jump %.2fs -> %.2fs (tl_jump=%.2fs restart=%d fg=%d)",
+                                      sample_pos_s, new_pos_s, tl_jump_s, (int)desktop_restart, (int)apple_desktop_fg);
+                                    song_base_pos_s = new_pos_s;
                                     spotcap_reset_song_elapsed();
                                     sample_pos_s = song_base_pos_s;
                                     frozen_cap_pos_s = sample_pos_s;
                                     has_frozen_cap_pos = true;
                                     tl_consistent_drift_ticks = 0;
-                                } else if (playing && valid_tl_age && allow_mid_gsmtc_yank) {
+                                } else if (!is_apple_smtc && playing && valid_tl_age) {
                                     const double drift_s = est_wasapi_s - sample_pos_s;
                                     if (std::fabs(drift_s) > 2.65) {
                                         // Large >2.65s discrepancy (e.g. delayed first post-resume timeline update): snap immediately!
