@@ -34,6 +34,7 @@
 #include "game_adapter.hpp"
 #include "rbf_phone.hpp"
 #include "ihack.hpp"
+#include "ringtone.hpp"
 #include "audio_fx.hpp"
 #define EQ_UI_NO_BLOBS
 #include "eq_ui_gen.h"
@@ -303,7 +304,8 @@ void load_ui_prefs() {
     std::wstring path = g_dir + L"\\ui_prefs.ini";
     FILE* f = _wfopen(path.c_str(), L"rb");
     if (!f) return;
-    char line[128]{};
+    char line[256]{};
+    std::string saved_rt, saved_txt;
     while (std::fgets(line, sizeof(line), f)) {
         int v = 0;
         if (std::sscanf(line, "widget_enabled=%d", &v) == 1) g_ui_widget_enabled.store(v != 0);
@@ -330,8 +332,17 @@ void load_ui_prefs() {
         else if (std::sscanf(line, "eq_reverb=%d", &v) == 1) {
             g_ui_eq_reverb.store((uint32_t)std::clamp(v, 0, EQ_UI_NUM_REVERBS - 1));
         }
+        else if (std::strncmp(line, "ringtone_file=", 14) == 0) {
+            saved_rt = line + 14;
+            while (!saved_rt.empty() && (saved_rt.back() == '\r' || saved_rt.back() == '\n')) saved_rt.pop_back();
+        }
+        else if (std::strncmp(line, "text_tone_file=", 15) == 0) {
+            saved_txt = line + 15;
+            while (!saved_txt.empty() && (saved_txt.back() == '\r' || saved_txt.back() == '\n')) saved_txt.pop_back();
+        }
     }
     std::fclose(f);
+    fm::ringtone_set_saved_files(saved_rt.c_str(), saved_txt.c_str());
     fm::audio_fx_set_preset((int)g_ui_eq_preset.load());
     fm::audio_fx_set_reverb((int)g_ui_eq_reverb.load());
 }
@@ -341,7 +352,9 @@ void save_ui_prefs() {
     std::wstring path = g_dir + L"\\ui_prefs.ini";
     FILE* f = _wfopen(path.c_str(), L"wb");
     if (!f) return;
-    std::fprintf(f, "widget_enabled=%d\ntheme_idx=%u\nlandscape_forced=%d\ndetonation_sec=%u\nphone_blast_type=%u\nvirus_mode=%d\neq_preset=%u\neq_reverb=%u\n",
+    const std::string rt_file = fm::ringtone_get_saved_ringtone();
+    const std::string txt_file = fm::ringtone_get_saved_text_tone();
+    std::fprintf(f, "widget_enabled=%d\ntheme_idx=%u\nlandscape_forced=%d\ndetonation_sec=%u\nphone_blast_type=%u\nvirus_mode=%d\neq_preset=%u\neq_reverb=%u\nringtone_file=%s\ntext_tone_file=%s\n",
                  g_ui_widget_enabled.load() ? 1 : 0,
                  g_ui_theme_idx.load() % 6u,
                  g_ui_landscape_forced.load() ? 1 : 0,
@@ -349,7 +362,9 @@ void save_ui_prefs() {
                  g_ui_phone_blast_type.load() & 1u,
                  g_ui_virus_mode.load() ? 1 : 0,
                  std::min<uint32_t>(g_ui_eq_preset.load(), EQ_UI_NUM_PRESETS - 1),
-                 std::min<uint32_t>(g_ui_eq_reverb.load(), EQ_UI_NUM_REVERBS - 1));
+                 std::min<uint32_t>(g_ui_eq_reverb.load(), EQ_UI_NUM_REVERBS - 1),
+                 rt_file.c_str(),
+                 txt_file.c_str());
     std::fclose(f);
 }
 int g_live_station_idx = -1;
@@ -8145,6 +8160,7 @@ void handle_phone_actions(const fm::PhoneCardActions& card_act) {
     };
     if (card_act.eq_preset_selected >= 0) set_eq_preset(card_act.eq_preset_selected);
     if (card_act.eq_reverb_next_pressed) set_eq_reverb((int)g_ui_eq_reverb.load() + 1);
+    if (fm::rbf_phone_consume_rt_prefs_dirty()) save_ui_prefs();
     static bool s_prev_tl = false, s_prev_tr = false;
     const bool theme_foc = fm::rbf_phone_theme_row_focused();
     const bool timer_foc = fm::rbf_phone_timer_row_focused();
@@ -8152,14 +8168,22 @@ void handle_phone_actions(const fm::PhoneCardActions& card_act) {
     const bool virus_foc = fm::rbf_phone_virus_row_focused();
     const bool eq_foc = fm::rbf_phone_eq_row_focused();
     const bool rev_foc = fm::rbf_phone_eq_reverb_focused();
-    if (theme_foc || timer_foc || blast_foc || virus_foc || eq_foc || rev_foc) {
+    const bool rt_mode_foc = fm::rbf_phone_rt_mode_focused();
+    const bool rt_list_foc = fm::rbf_phone_rt_list_focused();
+    if (theme_foc || timer_foc || blast_foc || virus_foc || eq_foc || rev_foc || rt_mode_foc || rt_list_foc) {
         uint16_t pad_b = 0;
         uint8_t lt_b = 0, rt_b = 0;
         read_pad_state(pad_b, lt_b, rt_b);
         const bool left_down = ((pad_b & 0x0004u) != 0) || ((GetAsyncKeyState(VK_LEFT) & 0x8000) != 0);
         const bool right_down = ((pad_b & 0x0008u) != 0) || ((GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0);
         const int dir = (left_down && !s_prev_tl) ? -1 : (right_down && !s_prev_tr) ? 1 : 0;
-        if (dir != 0 && blast_foc) {
+        if (dir != 0 && rt_mode_foc) {
+            fm::ringtone_ui_toggle_mode(dir);
+            fm::rbf_phone_play_click_sound();
+        } else if (dir != 0 && rt_list_foc) {
+            fm::ringtone_ui_step_page(dir);
+            fm::rbf_phone_play_click_sound();
+        } else if (dir != 0 && blast_foc) {
             const uint32_t next = (g_ui_phone_blast_type.load() & 1u) ^ 1u;
             g_ui_phone_blast_type.store(next);
             fm::ihack_set_phone_blast_type(next);
@@ -8728,6 +8752,7 @@ void script_main() {
     init_bridge();
     init_radio();
     fm::ihack_init(&logf, g_dir);
+    fm::ringtone_init(&logf, g_dir);
 
     ULONGLONG last_ms = GetTickCount64();
     ULONGLONG last_heavy_ms = 0;
@@ -8768,6 +8793,7 @@ void script_main() {
         }
         bool phone_up = PED::IS_PED_RUNNING_MOBILE_PHONE_TASK(ped, FALSE) != FALSE;
         prev_phone_up_tick = phone_up;
+        fm::ringtone_tick(phone_up, fm::rbf_phone_rt_screen_open());
         if (phone_up && fm::rbf_phone_is_in_imedia_app()) {
             // Block Right Stick from driving any frontend/phone UI controls in iMedia every frame
             // while keeping INPUT_LOOK_LR / INPUT_LOOK_UD untouched for player camera rotation!
@@ -9877,7 +9903,7 @@ void script_main() {
                 const bool kb_bk_any = game_fg &&
                     (((GetAsyncKeyState(VK_BACK) & 0x8000) != 0) || ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0));
                 const bool bk_any_now = ((pad_btns & 0x2000u) != 0) || kb_bk_any;
-                if ((fm::rbf_phone_in_wp_screen() || fm::rbf_phone_eq_screen_open() || fm::rbf_phone_wp_page_open()) &&
+                if ((fm::rbf_phone_in_wp_screen() || fm::rbf_phone_eq_screen_open() || fm::rbf_phone_wp_page_open() || fm::rbf_phone_rt_screen_open()) &&
                     !overlay_open && !kero_open) {
                     if (bk_any_now && !s_prev_wp_back) {
                         if (fm::rbf_phone_in_wp_screen()) {
@@ -9887,6 +9913,8 @@ void script_main() {
                         } else if (kb_bk_any && fm::rbf_phone_eq_screen_open()) {
                             // Gamepad B (0x2000) already fires hk_EvPost 0x728E4B44; keyboard Backspace/Esc fallback closes EQ too!
                             fm::rbf_phone_close_eq_screen();
+                        } else if (kb_bk_any && fm::rbf_phone_rt_screen_open()) {
+                            fm::rbf_phone_close_rt_screen();
                         }
                     }
                     s_prev_wp_back = bk_any_now;

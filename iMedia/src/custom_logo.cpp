@@ -5458,4 +5458,78 @@ void custom_logo_push_wp_page_thumbs(const char* const keys[6], uint32_t catalog
     }
 }
 
+bool custom_logo_get_imedia_icon_rgba(std::vector<uint8_t>& out, uint32_t& out_w, uint32_t& out_h) {
+    // Decode kIMediaIconLinearBc7 (256x256, 64x64 BC7 Mode 6 blocks) into tight RGBA8
+    static constexpr uint32_t kW = 256u;
+    static constexpr uint32_t kH = 256u;
+    static constexpr uint32_t kBlocks = kW / 4u;
+    static constexpr int kW4[16] = {0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64};
+
+    out.assign(size_t(kW) * kH * 4u, 0u);
+    auto read_bits = [](uint64_t lo, uint64_t hi, int bit_pos, int count) -> uint32_t {
+        uint32_t val = 0u;
+        for (int i = 0; i < count; ++i) {
+            const int p = bit_pos + i;
+            const uint64_t b = (p < 64) ? ((lo >> p) & 1ULL) : ((hi >> (p - 64)) & 1ULL);
+            val |= static_cast<uint32_t>(b) << i;
+        }
+        return val;
+    };
+
+    for (uint32_t by = 0; by < kBlocks; ++by) {
+        for (uint32_t bx = 0; bx < kBlocks; ++bx) {
+            const uint8_t* blk = kIMediaIconLinearBc7 + (size_t(by) * kBlocks + bx) * 16u;
+            uint64_t lo = 0, hi = 0;
+            std::memcpy(&lo, blk, 8);
+            std::memcpy(&hi, blk + 8, 8);
+            if ((lo & 0x7FULL) != 0x40ULL) continue; // Mode 6 check
+
+            const uint32_t r0_7 = read_bits(lo, hi,  7, 7);
+            const uint32_t r1_7 = read_bits(lo, hi, 14, 7);
+            const uint32_t g0_7 = read_bits(lo, hi, 21, 7);
+            const uint32_t g1_7 = read_bits(lo, hi, 28, 7);
+            const uint32_t b0_7 = read_bits(lo, hi, 35, 7);
+            const uint32_t b1_7 = read_bits(lo, hi, 42, 7);
+            const uint32_t a0_7 = read_bits(lo, hi, 49, 7);
+            const uint32_t a1_7 = read_bits(lo, hi, 56, 7);
+            const uint32_t p0   = read_bits(lo, hi, 63, 1);
+            const uint32_t p1   = read_bits(lo, hi, 64, 1);
+
+            const int ep0[4] = {
+                int((r0_7 << 1) | p0), int((g0_7 << 1) | p0),
+                int((b0_7 << 1) | p0), int((a0_7 << 1) | p0)
+            };
+            const int ep1[4] = {
+                int((r1_7 << 1) | p1), int((g1_7 << 1) | p1),
+                int((b1_7 << 1) | p1), int((a1_7 << 1) | p1)
+            };
+
+            int bit_cursor = 65;
+            for (int py = 0; py < 4; ++py) {
+                for (int px = 0; px < 4; ++px) {
+                    const int idx_bits = (py == 0 && px == 0) ? 3 : 4;
+                    const uint32_t idx = read_bits(lo, hi, bit_cursor, idx_bits);
+                    bit_cursor += idx_bits;
+                    const int w = kW4[idx & 15u];
+                    const size_t dst = (size_t(by * 4u + uint32_t(py)) * kW + (bx * 4u + uint32_t(px))) * 4u;
+                    for (int c = 0; c < 4; ++c) {
+                        out[dst + c] = static_cast<uint8_t>(((64 - w) * ep0[c] + w * ep1[c] + 32) >> 6);
+                    }
+                }
+            }
+        }
+    }
+    out_w = kW;
+    out_h = kH;
+    return true;
+}
+
+bool custom_logo_get_ihack_icon_rgba(std::vector<uint8_t>& out, uint32_t& out_w, uint32_t& out_h) {
+    build_ihack_icon_rgba(out);
+    if (out.size() != size_t(kSize) * kSize * 4u) return false;
+    out_w = static_cast<uint32_t>(kSize);
+    out_h = static_cast<uint32_t>(kSize);
+    return true;
+}
+
 } // namespace fm

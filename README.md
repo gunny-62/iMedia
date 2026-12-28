@@ -49,6 +49,12 @@
 - **3D Speaker Hijacking:** Route your active `iMedia` stream directly into world speakers, club sound systems, boomboxes, and vehicle stereos.
 - **Remote Overloads & Virus Mode:** Trigger timed explosive overloads on speakers, vehicles, ATMs, cash registers / POS card readers, and pedestrian phones (with native 3D incoming ringtones, natural stand-up/answer reactions, and live position-matched dismemberment), with a configurable **Detonation Timer (`5s`–`10s`)**, **Cellphone Blast (`Heavy` / `Compact`)**, and optional **iHack Virus Mode** proximity spread inside Phone **Settings**.
 
+### Ringtone & Text Alert Manager
+- **Native & Custom Ringtones / Text Tones:** Choose from all **11 built-in native ringtone options** (*Silent, Wind Chimes, Dreamy, Beeps, Retro, Beam Me Up, Bugging, Echo, Samba Nights, Digital Raindrops, Eerie*) and **4 native text alerts** (*Text Arrive, Notification, Message Sent, Ring Single*), or drop custom `.mp3`, `.wav`, `.ogg`, `.flac`, `.m4a`, `.aac`, or `.wma` files into `iMedia\ringtones\` (`mods\iMedia\ringtones\` or `plugins\iMedia\ringtones\` under VISE) — all selectable from **Settings → Ringtone** with live highlight auto-preview.
+
+### VISE Compatibility
+- **Automatic VISE Integration:** When **VISE** (`vise_core.dll`) is detected, iMedia automatically registers **iMedia** and **iHack** through VISE's native phone app API (`phone_app_add` / `picture_rgba`) instead of expanding the 16-slot homescreen array — preserving VISE's multi-page phone navigation (Page 1 ↔ Page 2) with full icons, no `imedia_diag_no_phone_ui.txt` workaround required.
+
 ### SafeZone Combat Freedom
 - **Unrestricted Interior & SafeZone Combat:** Draw, aim, ADS, fire, and use weapons or explosives freely inside interiors and safezones without forced holstering or combat locks.
 
@@ -64,7 +70,9 @@
 
 > **Uninstall:** Close the game and run **`Uninstall-iMedia.bat`** to remove `iMedia` cleanly (with an optional prompt to delete or keep your saved music, playlists, wallpapers, and settings in `mods\iMedia\`).
 
-> **Custom Media:** Drop `.mp3` / `.flac` / `.ogg` / `.wav` tracks into `mods\iMedia\music\` and `.png` / `.jpg` / `.webp` wallpapers into `mods\iMedia\wallpapers\`.
+> **Custom Media:** Drop `.mp3` / `.flac` / `.ogg` / `.wav` tracks into `iMedia\music\`, `.png` / `.jpg` / `.webp` wallpapers into `iMedia\wallpapers\`, and custom ringtones / text alerts into `iMedia\ringtones\`.
+
+> **VISE Users:** Place `iMedia.asi` and the `iMedia\` folder in VISE's `plugins\` folder. iMedia automatically detects VISE and routes both phone apps through VISE's native multi-page phone grid (remove any old `imedia_diag_no_phone_ui.txt` file if you previously used it as a workaround).
 
 ---
 

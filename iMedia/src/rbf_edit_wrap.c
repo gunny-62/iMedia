@@ -4,6 +4,7 @@
 #include "settings_ui_gen.h"
 #include "eq_ui_gen.h"
 #include "wp_ui_gen.h"
+#include "ringtone_ui_gen.h"
 
 #include <stdlib.h>
 
@@ -191,10 +192,11 @@ static int s_replace_any_op_in_selectable(en* n, en* new_op, int depth) {
 
 static void s_replace_str_exact(en* n, const char* old_s, const char* new_s, int depth);
 
-// Neutralize unfinished stock Settings clickable rows (Third-Party Plugins / cop_scanner_v3.1.9 & Ringtone's
-// broken 0x9493EF99 state) whose stock FlowOp/ScriptEventOp transitions into a dead UI state with no B back-out!
-static void s_neutralize_stock_selectables(en* n, en* skip_wp, int* out_count, int depth) {
-    if (!n || n == skip_wp || depth > 80) return;
+// Neutralize unfinished stock Settings clickable rows (e.g. Third-Party Plugins / cop_scanner_v3.1.9)
+// whose stock FlowOp/ScriptEventOp transitions into a dead UI state with no B back-out!
+// Keep skip_wp (Wallpaper) and skip_rt (Ringtone) intact because iMedia rewires both to native sub-pages.
+static void s_neutralize_stock_selectables(en* n, en* skip_wp, en* skip_rt, int* out_count, int depth) {
+    if (!n || n == skip_wp || n == skip_rt || depth > 80) return;
     if (n->kind == 'S' && e_is(n, 'S', "Item", 4) &&
         (s_is_direct_type_substr(n, "uiScreenSelectableBehavior") ||
          s_is_direct_type_substr(n, "SelectableBehavior") ||
@@ -210,7 +212,7 @@ static void s_neutralize_stock_selectables(en* n, en* skip_wp, int* out_count, i
     }
     for (uint32_t i = 0; i < n->nk; ++i) {
         if (n->kid[i]->kind == 'S') {
-            s_neutralize_stock_selectables(n->kid[i], skip_wp, out_count, depth + 1);
+            s_neutralize_stock_selectables(n->kid[i], skip_wp, skip_rt, out_count, depth + 1);
         }
     }
 }
@@ -513,7 +515,7 @@ static void s_set_dict_nth_val(en* n, uint32_t target_entry_idx, int64_t val, in
     }
 }
 
-static void s_attach_main_setfocus(en* nav_elem, int64_t eq_child_idx, int64_t wp_child_idx) {
+static void s_attach_main_setfocus(en* nav_elem, int64_t eq_child_idx, int64_t wp_child_idx, int64_t rt_child_idx) {
     en* bl = 0;
     en* nav_beh = s_find_direct_nav_beh(nav_elem, &bl);
     if (!nav_beh || !bl) return;
@@ -543,10 +545,11 @@ static void s_attach_main_setfocus(en* nav_elem, int64_t eq_child_idx, int64_t w
         }
     }
     en* sf_beh = s_parse_frag(FRAG_BEH_MAIN_SETFOCUS, FRAG_BEH_MAIN_SETFOCUS_len);
-    en* sf_bind = s_parse_frag(FRAG_BIND_MAIN_SETFOCUS_DUAL, FRAG_BIND_MAIN_SETFOCUS_DUAL_len);
+    en* sf_bind = s_parse_frag(FRAG_BIND_MAIN_SETFOCUS_TRIPLE, FRAG_BIND_MAIN_SETFOCUS_TRIPLE_len);
     if (sf_beh && sf_bind) {
         s_set_dict_nth_val(sf_bind, 0, eq_child_idx, 0);
         s_set_dict_nth_val(sf_bind, 1, wp_child_idx, 0);
+        s_set_dict_nth_val(sf_bind, 2, rt_child_idx, 0);
         e_push(bl, sf_beh);
         s_merge_binding_set(nav_elem, sf_bind);
     }
@@ -669,11 +672,31 @@ int fb_patch_settings_screen(const uint8_t* orig, uint32_t olen, uint8_t* out, u
             if (out_wp_patched) *out_wp_patched = 1;
         }
     }
-    /* Neutralize unfinished stock clickable rows (e.g. Third-Party Plugins -> cop_scanner_v3.1.9 & Ringtone)
+    /* Reclaim the stock Ringtone row to open our native Ringtone & Text Alert sub-page (mods\ringtone\) */
+    en* rt_row = tpl;
+    if (rt_row) {
+        en* rt_op = s_parse_frag(FRAG_OP_OPEN_RT, FRAG_OP_OPEN_RT_len);
+        if (rt_op) {
+            s_replace_any_op_in_selectable(rt_row, rt_op, 0);
+        }
+        en* rt_val = s_parse_frag(FRAG_SET_RT_VAL, FRAG_SET_RT_VAL_len);
+        if (rt_val) {
+            en* rch = 0;
+            for (uint32_t i = 0; i < rt_row->nk; ++i) {
+                if (e_is(rt_row->kid[i], 'S', "Children", 8)) { rch = rt_row->kid[i]; break; }
+            }
+            if (!rch) {
+                rch = e_node('S');
+                if (rch) { rch->name = "Children"; rch->nlen = 8; e_push(rt_row, rch); }
+            }
+            if (rch) e_push(rch, rt_val);
+        }
+    }
+    /* Neutralize remaining unfinished stock clickable rows (e.g. Third-Party Plugins -> cop_scanner_v3.1.9)
        BEFORE inserting our own iMedia rows/pages so clicking them can NEVER softlock/freeze the phone! */
     {
         int neutralized = 0;
-        s_neutralize_stock_selectables(root, wp_row, &neutralized, 0);
+        s_neutralize_stock_selectables(root, wp_row, rt_row, &neutralized, 0);
     }
     en* theme_focus_beh = s_parse_frag(FRAG_BEH_THEME_FOCUS, FRAG_BEH_THEME_FOCUS_len);
     if (theme_focus_beh) s_push_behavior_to_focusable(r_theme, theme_focus_beh, 0);
@@ -735,8 +758,8 @@ int fb_patch_settings_screen(const uint8_t* orig, uint32_t olen, uint8_t* out, u
     e_insert(children, (uint32_t)rt_idx + 5, r_virus);
     e_insert(children, (uint32_t)rt_idx + 6, r_eq);
 
-    // Inject the full native Equalizer page panel (PAN_IMedia_EqPage) AND Custom Wallpaper page (PAN_IMedia_WpPageBg + PAN_IMedia_WpPage)
-    // right beside GRD_Main_Content inside SCRN_App_Settings (0 = Main Settings, 1 = Equalizer, 2 = Custom Wallpaper Page).
+    // Inject native Equalizer (1), Custom Wallpaper (2), and Ringtone & Text Alert (3) page panels
+    // right beside GRD_Main_Content (0) inside SCRN_App_Settings.
     {
         en* scr = (root->nk > 0 && root->kid[0]->kind == 'S') ? root->kid[0] : 0;
         en* scr_ch = scr ? s_find_kid_s(scr, "Children") : 0;
@@ -744,20 +767,23 @@ int fb_patch_settings_screen(const uint8_t* orig, uint32_t olen, uint8_t* out, u
         en* eq_pan = s_parse_frag(FRAG_EQ_PAGE_PANEL, FRAG_EQ_PAGE_PANEL_len);
         en* wp_bg  = s_parse_frag(FRAG_WP_PAGE_BG, FRAG_WP_PAGE_BG_len);
         en* wp_pan = s_parse_frag(FRAG_WP_PAGE_PANEL, FRAG_WP_PAGE_PANEL_len);
+        en* rt_pan = s_parse_frag(FRAG_RT_PAGE_PANEL, FRAG_RT_PAGE_PANEL_len);
         en* main_vis = s_parse_frag(FRAG_BIND_MAIN_VIS, FRAG_BIND_MAIN_VIS_len);
         const int64_t eq_child_i = (int64_t)(rt_idx + 6);
         const int64_t wp_child_i = (wp_idx >= 0) ? (int64_t)((wp_idx > rt_idx) ? (wp_idx + 6) : wp_idx) : 0;
-        if (scr_ch && grd_main && eq_pan && wp_bg && wp_pan && main_vis && !E.fail) {
+        const int64_t rt_child_i = (int64_t)rt_idx;
+        if (scr_ch && grd_main && eq_pan && wp_bg && wp_pan && rt_pan && main_vis && !E.fail) {
             s_merge_binding_set(grd_main, main_vis);
             if (parent_elem && s_find_direct_nav_beh(parent_elem, 0)) {
-                s_attach_main_setfocus(parent_elem, eq_child_i, wp_child_i);
+                s_attach_main_setfocus(parent_elem, eq_child_i, wp_child_i, rt_child_i);
             } else {
                 en* nav_el = s_find_innermost_nav_elem(grd_main, 0);
-                if (nav_el) s_attach_main_setfocus(nav_el, 0, 0);
+                if (nav_el) s_attach_main_setfocus(nav_el, 0, 0, 0);
             }
             e_push(scr_ch, eq_pan);
             e_push(scr_ch, wp_bg);
             e_push(scr_ch, wp_pan);
+            e_push(scr_ch, rt_pan);
         }
     }
 
@@ -993,6 +1019,56 @@ int fb_compact_app_tile(const uint8_t* orig, uint32_t olen, uint8_t* out, uint32
         return -1;
     }
     s_compact_tile_dims(root, 0);
+    int ret = s_serialize_tree(root, top, out, cap, err, err_cap);
+    free(work);
+    return ret;
+}
+
+static void s_set_operator_str(en* n, const char* op_str, int depth) {
+    if (!n || depth > 40) return;
+    if (n->kind == 'S' && e_is(n, 'S', "Operator", 8)) {
+        s_set_str_node(n, op_str);
+        return;
+    }
+    for (uint32_t i = 0; i < n->nk; ++i) {
+        if (n->kid[i]->kind == 'S') s_set_operator_str(n->kid[i], op_str, depth + 1);
+    }
+}
+
+int fb_vise_homescreen_patch(const uint8_t* orig, uint32_t olen, uint8_t* out, uint32_t cap, char* err, size_t err_cap) {
+    const size_t wsize = 2 * 1024 * 1024;
+    void* work = malloc(wsize);
+    if (!work) return -1;
+    E.base = (uint8_t*)work; E.size = wsize; E.used = 0; E.fail = 0; E.why[0] = 0;
+    en* root = e_node('S');
+    int top = -1;
+    if (!root || e_parse(orig, olen, root, &top) != 0) {
+        if (err && err_cap) strncpy(err, E.why[0] ? E.why : "parse failed", err_cap - 1);
+        free(work);
+        return -1;
+    }
+    // Bind PRE_Hint_Widget (Reminders card) Visible to CINT(3) <= 2047 so it hides automatically
+    // on VISE Page 2+ (when CINT(3) has bit 0x1000 set), letting Up on Page 2 row 0 turn back to Page 1!
+    en* pause_stk = s_find_named_item(root, "STACK_CPause", 0);
+    en* hint_w = s_find_named_item(root, "PRE_Hint_Widget", 0);
+    en* src_bs = pause_stk ? s_find_kid_s(pause_stk, "BindingSet") : NULL;
+    if (hint_w && src_bs) {
+        en* new_bs = e_clone(src_bs, 0);
+        if (new_bs) {
+            s_set_target_int(new_bs, 2047, 0);
+            s_set_operator_str(new_bs, "LESS_EQUAL", 0);
+            en* dst_bs = s_find_kid_s(hint_w, "BindingSet");
+            if (dst_bs) {
+                en* dst_lr = s_find_kid_s(dst_bs, "LinkRequests");
+                en* src_lr = s_find_kid_s(new_bs, "LinkRequests");
+                if (dst_lr && src_lr && src_lr->nk > 0) {
+                    e_push(dst_lr, src_lr->kid[0]);
+                }
+            } else {
+                e_push(hint_w, new_bs);
+            }
+        }
+    }
     int ret = s_serialize_tree(root, top, out, cap, err, err_cap);
     free(work);
     return ret;

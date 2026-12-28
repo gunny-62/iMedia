@@ -7,7 +7,10 @@
 #include "eq_ui_gen.h"
 #define WP_UI_NO_BLOBS
 #include "wp_ui_gen.h"
+#include "ringtone.hpp"
+#include "ringtone_ui_gen.h"
 #include "wheel_probe.hpp"
+#include "vise_bridge.hpp"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -381,7 +384,7 @@ static std::atomic<bool> g_phone_camera_open{false};
 static_assert(joaat_lc_const("IMEDIA_TIMER_FOCUS") == HASH_IMEDIA_TIMER_FOCUS, "IMEDIA_TIMER_FOCUS hash mismatch");
 static_assert(joaat_lc_const("IMEDIA_CYCLE_BLAST") == HASH_IMEDIA_CYCLE_BLAST, "IMEDIA_CYCLE_BLAST hash mismatch");
 static_assert(joaat_lc_const("IMEDIA_BLAST_FOCUS") == HASH_IMEDIA_BLAST_FOCUS, "IMEDIA_BLAST_FOCUS hash mismatch");
-constexpr int kNumModels = 21;
+constexpr int kNumModels = 31;
 constexpr uint32_t kModelHashes[kNumModels]  = {
     0x6064DBECu, // 0: PhoneApp
     0x0F20BA19u, // 1: PhoneAppUI
@@ -389,7 +392,7 @@ constexpr uint32_t kModelHashes[kNumModels]  = {
     0xEFBE161Eu, // 3: PhoneCardUI
     0xD9C5CF7Du, // 4: PhoneNav
     EQ_UI_MODEL_HASH,   // 5: PhoneEqUI
-    EQ_PAGE_MODEL_HASH, // 6: PhoneEqPage (0=Main Settings, 1=Equalizer, 2=Custom Wallpaper Page)
+    EQ_PAGE_MODEL_HASH, // 6: PhoneEqPage (0=Main Settings, 1=Equalizer, 2=Custom Wallpaper Page, 3=Ringtone)
     IMEDIA_MODEL_HASH_0,// 7: PhoneIm0 (view_page, focus_page, elapsed, remain)
     IMEDIA_MODEL_HASH_1,// 8: PhoneIm1 (play_vis, vol_val, badge, dock_source)
     IMEDIA_MODEL_HASH_2,// 9: PhoneIm2 (vol_max, amb_r, lyr_0, lyr_1)
@@ -404,7 +407,23 @@ constexpr uint32_t kModelHashes[kNumModels]  = {
     WP_UI_MODEL_HASH_1, // 18: PhoneWp1 (card2_vis, card3_vis, footer_hint, empty_msg)
     WP_UI_MODEL_HASH_2, // 19: PhoneWp2 (active_slot, tab_idx, row_val_txt, pager_txt)
     HASH_MODEL_PHONE_HACK, // 20: PhoneHack (phone_blast_type: 0=Heavy, 1=Compact)
+    RT_UI_MODEL_HASH_0, // 21: PhoneRt0 (active_slot, vis_count, mode_txt, main_row_val)
+    RT_UI_MODEL_HASH_1, // 22: PhoneRt1 (active_txt, footer_txt)
+    RT_UI_MODEL_HASH_2, // 23: PhoneRt2 (item0, item1)
+    RT_UI_MODEL_HASH_3, // 24: PhoneRt3 (item2, item3)
+    RT_UI_MODEL_HASH_4, // 25: PhoneRt4 (item4, item5)
+    RT_UI_MODEL_HASH_5, // 26: PhoneRt5 (item6, item7)
+    RT_UI_MODEL_HASH_6, // 27: PhoneRt6 (item8, item9)
+    RT_UI_MODEL_HASH_7, // 28: PhoneRt7 (item10, item11)
+    RT_UI_MODEL_HASH_8, // 29: PhoneRt8 (item12, item13)
+    RT_UI_MODEL_HASH_9, // 30: PhoneRt9 (item14, item15)
 };
+
+static std::atomic<bool> g_rt_screen_open{false};
+static std::atomic<bool> g_back_from_rt_page{false};
+static std::atomic<bool> g_rt_mode_focused{false};
+static std::atomic<bool> g_rt_list_focused{false};
+static std::atomic<bool> g_rt_prefs_dirty{false};
 
 static std::atomic<bool> g_wp_page_open{false};
 static std::atomic<bool> g_back_from_wp_page{false};
@@ -1785,6 +1804,7 @@ void __fastcall hk_NavOnInputMessage(void* beh, void* msg) {
          g_in_settings_app.load(std::memory_order_relaxed) ||
          g_wp_page_open.load(std::memory_order_relaxed) ||
          g_eq_screen_open.load(std::memory_order_relaxed) ||
+         g_rt_screen_open.load(std::memory_order_relaxed) ||
          g_widget_focused.load(std::memory_order_relaxed) ||
          g_app_list_cnt.load(std::memory_order_relaxed) > 0) &&
         is_right_stick_only_ui_nav()) {
@@ -2947,7 +2967,12 @@ void* __fastcall hk_CreateRbfReader(void* stream, void* settings) {
                 } else if (is_settings_main) {
                     g_eq_screen_open.store(false, std::memory_order_release);
                     g_wp_page_open.store(false, std::memory_order_release);
+                    g_rt_screen_open.store(false, std::memory_order_release);
                     g_back_from_wp_page.store(false, std::memory_order_release);
+                    g_back_from_rt_page.store(false, std::memory_order_release);
+                    g_rt_mode_focused.store(false, std::memory_order_release);
+                    g_rt_list_focused.store(false, std::memory_order_release);
+                    ringtone_preview_stop();
                     g_eq_rev_focused.store(false, std::memory_order_release);
                     g_phone_camera_open.store(false, std::memory_order_release);
                     g_settings_entered_ms.store(GetTickCount64(), std::memory_order_relaxed);
@@ -3011,6 +3036,10 @@ void* __fastcall hk_CreateRbfReader(void* stream, void* settings) {
                 } else if (buf_contains(buf, avail, "SCRN_App_") && !buf_contains(buf, avail, "SCRN_App_Settings")) {
                     g_eq_screen_open.store(false, std::memory_order_release);
                     g_wp_page_open.store(false, std::memory_order_release);
+                    g_rt_screen_open.store(false, std::memory_order_release);
+                    g_rt_mode_focused.store(false, std::memory_order_release);
+                    g_rt_list_focused.store(false, std::memory_order_release);
+                    ringtone_preview_stop();
                     g_eq_row_focused.store(false, std::memory_order_release);
                     if (!is_cam_or_waink) {
                         g_phone_camera_open.store(false, std::memory_order_release);
@@ -3027,6 +3056,13 @@ void* __fastcall hk_CreateRbfReader(void* stream, void* settings) {
             }
             if (match_idx >= 0 && !diag_no_phone_ui()) {
                 const char* mfnm = fb_file_name(match_idx);
+                const bool vise_present = vise_bridge_detected();
+                // When VISE is loaded, VISE renders custom phone app icons via picture_rgba on the stock 4x4 grid.
+                // Skip app_tile RBF edits completely so PAN_Custom_Icon never overlaps VISE tiles or shrinks icons.
+                if (vise_present && mfnm && std::strcmp(mfnm, "app_tile") == 0) {
+                    if (g_log) g_log("rbf_phone: VISE detected - skipping app_tile RBF edit");
+                    return reinterpret_cast<CreateRbfFn>(g_slots[1].tramp)(use_stream, settings);
+                }
                 if (mfnm && (std::strcmp(mfnm, "homescreen_main") == 0 || std::strcmp(mfnm, "phone_launcher") == 0)) {
                     g_phone_camera_open.store(false, std::memory_order_release);
                 }
@@ -3069,7 +3105,17 @@ void* __fastcall hk_CreateRbfReader(void* stream, void* settings) {
                     : fb_edit_file(match_idx, orig.data(), static_cast<uint32_t>(orig.size()),
                                    edited.data(), static_cast<uint32_t>(edited.size()), err, sizeof(err));
                 if (elen > 4) {
-                    if (fnm && (std::strcmp(fnm, "homescreen_main") == 0 || std::strcmp(fnm, "app_tile") == 0)) {
+                    if (vise_present && fnm && std::strcmp(fnm, "homescreen_main") == 0) {
+                        std::vector<uint8_t> patched(512 * 1024);
+                        char serr[128] = {};
+                        int slen = fb_vise_homescreen_patch(edited.data(), static_cast<uint32_t>(elen),
+                                                            patched.data(), static_cast<uint32_t>(patched.size()), serr, sizeof(serr));
+                        if (slen > 4) {
+                            edited.swap(patched);
+                            elen = slen;
+                            if (g_log) g_log("rbf_phone: VISE mode - bound PRE_Hint_Widget to hide on Page 2+ (%d bytes)", elen);
+                        }
+                    } else if (!vise_present && fnm && (std::strcmp(fnm, "homescreen_main") == 0 || std::strcmp(fnm, "app_tile") == 0)) {
                         std::vector<uint8_t> compacted(512 * 1024);
                         char cerr[128] = {};
                         int clen = (std::strcmp(fnm, "homescreen_main") == 0)
@@ -3174,7 +3220,11 @@ void __fastcall hk_EvPost(void* bus, uint32_t channel, const uint32_t* ev) {
                 if (g_log) g_log("ihack: deactivate reason = phone focus moved to another app (0x%08X)", ev[2]);
                 fm::ihack_deactivate(false);
             }
-            if (ev[2] == kIMediaAppId || ev[2] == kIHackAppId || ev[2] == kHashCardFocus) {
+            const uint32_t vise_im_id = vise_bridge_imedia_id();
+            const uint32_t vise_ih_id = vise_bridge_ihack_id();
+            const bool is_imedia_tile = (ev[2] == kIMediaAppId) || (vise_im_id != 0 && ev[2] == vise_im_id);
+            const bool is_ihack_tile  = (ev[2] == kIHackAppId)  || (vise_ih_id != 0 && ev[2] == vise_ih_id);
+            if (is_imedia_tile || is_ihack_tile || ev[2] == kHashCardFocus) {
                 g_in_settings_app.store(false);
                 custom_logo_set_settings_open(false);
             }
@@ -3192,7 +3242,11 @@ void __fastcall hk_EvPost(void* bus, uint32_t channel, const uint32_t* ev) {
                 (ev[2] == HASH_IMEDIA_BTN_FOCUS ||
                  ev[2] == HASH_IMEDIA_VOL_FOCUS || ev[2] == HASH_IMEDIA_SCRUB_FOCUS ||
                  ev[2] == HASH_IMEDIA_LYR_FOCUS || ev[2] == HASH_IMEDIA_LIST_FOCUS);
-            int f = (ev[2] == kIMediaAppId) ? 1 : (ev[2] == kIHackAppId) ? 3 : 0;
+            // Under VISE, keep iHack at f=0 so stock Accept flows into VISE's phone_app_poll,
+            // while iMedia sets f=1 so homescreen_main's customselect opens SCRN_App_Imedia directly.
+            static std::atomic<bool> s_vise_ihack_foc{false};
+            s_vise_ihack_foc.store(vise_ih_id != 0 && ev[2] == vise_ih_id, std::memory_order_release);
+            int f = is_imedia_tile ? 1 : ((ev[2] == kIHackAppId) ? 3 : 0);
             if (f == 1 || f == 3) {
                 g_active_native_app.store(f, std::memory_order_release);
             }
@@ -3228,7 +3282,8 @@ void __fastcall hk_EvPost(void* bus, uint32_t channel, const uint32_t* ev) {
                    !g_internal_waink_post.load(std::memory_order_acquire) &&
                    (ev[2] == kIHackAppId ||
                     (ev[2] == kHashLaunchFocusedApp &&
-                     g_imedia_focused.load(std::memory_order_acquire) == 3 &&
+                     (g_imedia_focused.load(std::memory_order_acquire) == 3 ||
+                      (vise_bridge_ihack_id() != 0 && g_active_native_app.load(std::memory_order_acquire) == 3)) &&
                      !g_in_native_app.load(std::memory_order_acquire) &&
                      !g_in_settings_app.load(std::memory_order_acquire) &&
                      !g_in_wp_screen.load(std::memory_order_acquire) &&
@@ -3250,13 +3305,25 @@ void __fastcall hk_EvPost(void* bus, uint32_t channel, const uint32_t* ev) {
         } else if (ev[0] == kEvSelect && (ev[2] == 0x728E4B44u || ev[2] == 0xDE4D21CBu)) {
             if (ev[2] == 0x728E4B44u && g_wp_page_open.exchange(false, std::memory_order_acq_rel)) {
                 g_back_from_wp_page.store(true, std::memory_order_release);
+                g_back_from_rt_page.store(false, std::memory_order_release);
                 rbf_phone_play_click_sound();
                 if (g_log) g_log("rbf_phone: Wallpaper Back -> returning to Settings main page");
+                return;
+            }
+            if (ev[2] == 0x728E4B44u && g_rt_screen_open.exchange(false, std::memory_order_acq_rel)) {
+                g_back_from_wp_page.store(false, std::memory_order_release);
+                g_back_from_rt_page.store(true, std::memory_order_release);
+                g_rt_mode_focused.store(false, std::memory_order_release);
+                g_rt_list_focused.store(false, std::memory_order_release);
+                ringtone_ui_on_close();
+                rbf_phone_play_click_sound();
+                if (g_log) g_log("rbf_phone: Ringtone Back -> returning to Settings main page");
                 return;
             }
             if (ev[2] == 0x728E4B44u && g_eq_screen_open.exchange(false, std::memory_order_acq_rel)) {
                 // B pressed inside the Equalizer view: return to the first Settings page instead of exiting Settings!
                 g_back_from_wp_page.store(false, std::memory_order_release);
+                g_back_from_rt_page.store(false, std::memory_order_release);
                 g_eq_rev_focused.store(false, std::memory_order_release);
                 g_eq_row_focused.store(true, std::memory_order_release);
                 rbf_phone_play_click_sound();
@@ -3286,6 +3353,10 @@ void __fastcall hk_EvPost(void* bus, uint32_t channel, const uint32_t* ev) {
                 g_eq_rev_focused.store(false, std::memory_order_release);
                 g_eq_screen_open.store(false, std::memory_order_release);
                 g_wp_page_open.store(false, std::memory_order_release);
+                g_rt_screen_open.store(false, std::memory_order_release);
+                g_rt_mode_focused.store(false, std::memory_order_release);
+                g_rt_list_focused.store(false, std::memory_order_release);
+                ringtone_preview_stop();
                 g_am_vol_focused.store(false, std::memory_order_release);
                 g_am_scrub_focused.store(false, std::memory_order_release);
                 g_am_lyr_focused.store(false, std::memory_order_release);
@@ -3303,11 +3374,39 @@ void __fastcall hk_EvPost(void* bus, uint32_t channel, const uint32_t* ev) {
                 return;
             }
             g_in_settings_app.store(true, std::memory_order_release);
+            g_rt_screen_open.store(false, std::memory_order_release);
+            g_wp_page_open.store(false, std::memory_order_release);
             g_eq_row_focused.store(false, std::memory_order_release);
             g_eq_rev_focused.store(true, std::memory_order_release); // ROW_EqReverb is initial focused row 0 at top
             g_eq_screen_open.store(true, std::memory_order_release);
             rbf_phone_play_click_sound();
             if (g_log) g_log("rbf_phone: IMEDIA_OPEN_EQ -> opening Equalizer view");
+            return;
+        } else if (ev[0] == RT_UI_EV_OPEN || ev[2] == RT_UI_EV_OPEN) {
+            if (g_rt_screen_open.load(std::memory_order_acquire)) {
+                return;
+            }
+            g_in_settings_app.store(true, std::memory_order_release);
+            custom_logo_set_settings_open(true);
+            g_eq_screen_open.store(false, std::memory_order_release);
+            g_wp_page_open.store(false, std::memory_order_release);
+            g_back_from_wp_page.store(false, std::memory_order_release);
+            g_back_from_rt_page.store(false, std::memory_order_release);
+            g_rt_mode_focused.store(true, std::memory_order_release);
+            g_rt_list_focused.store(false, std::memory_order_release);
+            ringtone_ui_on_open();
+            g_rt_screen_open.store(true, std::memory_order_release);
+            rbf_phone_play_click_sound();
+            if (g_log) g_log("rbf_phone: IMEDIA_OPEN_RINGTONE -> opening Ringtone & Text Alert view");
+            return;
+        } else if (ev[0] == RT_UI_EV_MODE || ev[2] == RT_UI_EV_MODE) {
+            ringtone_ui_toggle_mode(1);
+            rbf_phone_play_click_sound();
+            return;
+        } else if (ev[0] == RT_UI_EV_MODE_FOC || ev[2] == RT_UI_EV_MODE_FOC) {
+            g_rt_mode_focused.store(true, std::memory_order_release);
+            g_rt_list_focused.store(false, std::memory_order_release);
+            ringtone_preview_stop();
             return;
         } else if (ev[0] == HASH_IMEDIA_TOGGLE_WIDGET || ev[2] == HASH_IMEDIA_TOGGLE_WIDGET) {
             g_set_widget_req.store(true);
@@ -3590,6 +3689,21 @@ void __fastcall hk_EvPost(void* bus, uint32_t channel, const uint32_t* ev) {
             rbf_phone_play_click_sound();
             g_in_native_app.store(true);
         } else {
+            for (int ri = 0; ri < RT_UI_NUM_ROWS; ++ri) {
+                if (ev[0] == RT_UI_EV_FOC[ri] || ev[2] == RT_UI_EV_FOC[ri]) {
+                    g_rt_mode_focused.store(false, std::memory_order_release);
+                    g_rt_list_focused.store(true, std::memory_order_release);
+                    ringtone_ui_on_slot_focused(ri);
+                    return;
+                }
+                if (ev[0] == RT_UI_EV_SEL[ri] || ev[2] == RT_UI_EV_SEL[ri]) {
+                    if (ringtone_ui_on_slot_selected(ri)) {
+                        g_rt_prefs_dirty.store(true, std::memory_order_release);
+                    }
+                    rbf_phone_play_click_sound();
+                    return;
+                }
+            }
             for (int li = 0; li < 6; ++li) {
                 const uint32_t lh = APP_EVENT_HASH[EV_IMEDIA_LIST_0 + li];
                 if (ev[0] == lh || ev[2] == lh) {
@@ -3943,6 +4057,23 @@ LONG CALLBACK rbf_veh(EXCEPTION_POINTERS* ep) {
                       (unsigned long long)addr,
                       ep->ContextRecord ? (unsigned long long)ep->ContextRecord->Rsp : 0ULL,
                       GetCurrentThreadId());
+                void* frames[12]{};
+                USHORT nfr = RtlCaptureStackBackTrace(0, 12, frames, nullptr);
+                for (USHORT fi = 0; fi < nfr; ++fi) {
+                    uintptr_t fp = reinterpret_cast<uintptr_t>(frames[fi]);
+                    HMODULE fm = nullptr;
+                    char mname[MAX_PATH]{};
+                    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                           reinterpret_cast<LPCSTR>(fp), &fm) && fm) {
+                        GetModuleFileNameA(fm, mname, sizeof(mname));
+                        const char* base_nm = std::strrchr(mname, '\\');
+                        base_nm = base_nm ? base_nm + 1 : mname;
+                        g_log("rbf_veh:   [%u] %s+0x%llX (0x%llX)", fi, base_nm,
+                              (unsigned long long)(fp - reinterpret_cast<uintptr_t>(fm)), (unsigned long long)fp);
+                    } else {
+                        g_log("rbf_veh:   [%u] 0x%llX", fi, (unsigned long long)fp);
+                    }
+                }
             }
         }
     }
@@ -4159,7 +4290,8 @@ void dump_bind_mgr(const char* tag) {
     };
     constexpr int kNumImRawStrings = 18; // 9 PhoneIm models * 2 raw text fields each
     constexpr int kNumWpRawStrings = 6;  // 3 PhoneWp models * 2 raw text fields each
-    constexpr int kNumRawSlots = 22 + kNumImRawStrings * 2 + kNumWpRawStrings * 2; // 70 total
+    constexpr int kNumRtRawStrings = 20; // 10 PhoneRt models * 2 raw text fields each
+    constexpr int kNumRawSlots = 22 + kNumImRawStrings * 2 + kNumWpRawStrings * 2 + kNumRtRawStrings * 2; // 110 total
     static FakeFwText s_fw_appname{0, 0x7FFFu, 0, "iMedia"};     // 0
     static FakeFwText s_fw_card_hdr{0, 0x7FFFu, 0, " "};       // 1 (replaced by colored source text)
     static FakeFwText s_fw_card_art[2]{{0, 0x7FFFu, 0, "\xC2\xA0"}, {0, 0x7FFFu, 0, "\xC2\xA0"}}; // 2..3
@@ -4174,6 +4306,7 @@ void dump_bind_mgr(const char* tag) {
     static FakeFwText s_fw_eq_row[2]{{0, 0x7FFFu, 0, "Flat  >"}, {0, 0x7FFFu, 0, "Flat  >"}}; // 20..21
     static FakeFwText s_fw_im_raw[kNumImRawStrings][2]; // 22..57
     static FakeFwText s_fw_wp_raw[kNumWpRawStrings][2]; // 58..69
+    static FakeFwText s_fw_rt_raw[kNumRtRawStrings][2]; // 70..93
     static uint32_t s_raw_hdl[kNumRawSlots]{};
     static uint64_t s_raw_ty = 0;
 
@@ -4663,7 +4796,8 @@ void rbf_phone_tick(const PhoneCardState* card, PhoneCardActions* actions_out) {
         const uint32_t want_eq = card->eq_preset < EQ_UI_NUM_PRESETS ? card->eq_preset : 0u;
         const uint32_t want_rev = card->eq_reverb < EQ_UI_NUM_REVERBS ? card->eq_reverb : 0u;
         const uint32_t want_page = g_eq_screen_open.load(std::memory_order_acquire) ? 1u
-                                 : g_wp_page_open.load(std::memory_order_acquire)   ? 2u : 0u;
+                                 : g_wp_page_open.load(std::memory_order_acquire)   ? 2u
+                                 : g_rt_screen_open.load(std::memory_order_acquire) ? 3u : 0u;
         static uint32_t s_seen_wp_foc0_pulse = 0;
         const uint32_t cur_wp_foc0 = g_wp_focus_card0_pulse.load(std::memory_order_acquire);
         const bool pulse_wp_card0 = (want_page == 2u && cur_wp_foc0 != s_seen_wp_foc0_pulse);
@@ -4692,8 +4826,12 @@ void rbf_phone_tick(const PhoneCardState* card, PhoneCardActions* actions_out) {
                 uint32_t focus_val = want_page;
                 if (want_page == 2u) {
                     focus_val = 2u; // BTN_WpCanvas in PAN_WpNavWrap ({2: 0})
+                } else if (want_page == 3u) {
+                    focus_val = 5u; // ROW_RtMode in SP_RtOptions ({5: 0})
                 } else if (want_page == 0u && g_back_from_wp_page.exchange(false, std::memory_order_acq_rel)) {
-                    focus_val = 3u; // Key "3" in FRAG_BIND_MAIN_SETFOCUS_DUAL restores focus onto the Wallpaper row!
+                    focus_val = 3u; // Key "3" in FRAG_BIND_MAIN_SETFOCUS_TRIPLE restores focus onto the Wallpaper row!
+                } else if (want_page == 0u && g_back_from_rt_page.exchange(false, std::memory_order_acq_rel)) {
+                    focus_val = 4u; // Key "4" in FRAG_BIND_MAIN_SETFOCUS_TRIPLE restores focus onto the Ringtone row!
                 }
                 using LockFn = void(__fastcall*)(void*);
                 using SetIntNotifyFn = void(__fastcall*)(uint32_t, void*);
@@ -4747,6 +4885,118 @@ void rbf_phone_tick(const PhoneCardState* card, PhoneCardActions* actions_out) {
                 if (want_eq != s_last_eq && p_act_txt && p_row_txt) s_last_eq = want_eq;
                 if (want_rev != s_last_rev && p_rev_txt) s_last_rev = want_rev;
                 s_last_page = want_page;
+            }
+        }
+    }
+
+    // Ringtone & Text Alert models (PhoneRt0..9): active badge, visible row count, labels, and Main Settings row value.
+    if (g_models_published.load() && g_model_handles[21] && g_model_handles[22] &&
+        g_model_handles[23] && g_model_handles[24] && g_model_handles[25] && g_model_handles[26] &&
+        g_model_handles[27] && g_model_handles[28] && g_model_handles[29] && g_model_handles[30]) {
+        static uint32_t s_rt_hdl0 = 0;
+        static uint32_t s_rt_last_act = 0xFFFFFFFFu, s_rt_last_vis = 0xFFFFFFFFu;
+        static bool s_rt_was_open = false;
+        static std::string s_rt_last_str[kNumRtRawStrings];
+        static int s_rt_str_flip[kNumRtRawStrings]{};
+        const bool rt_open_now = g_rt_screen_open.load(std::memory_order_acquire);
+        if (s_rt_hdl0 != g_model_handles[21] || (rt_open_now && !s_rt_was_open)) {
+            s_rt_hdl0 = g_model_handles[21];
+            s_rt_last_act = s_rt_last_vis = 0xFFFFFFFFu;
+            for (auto& st : s_rt_last_str) st.clear();
+        }
+        s_rt_was_open = rt_open_now;
+        const RingtoneUiSnapshot snap = ringtone_ui_snapshot();
+        const uint32_t want_act = static_cast<uint32_t>(snap.active_slot_on_page);
+        const uint32_t want_vis = static_cast<uint32_t>(snap.visible_count);
+        const char* want_strs[kNumRtRawStrings] = {
+            snap.mode_label,     // 0:  PhoneRt0._widgetHeaderRawText
+            snap.main_row_val,   // 1:  PhoneRt0._widgetSubheaderRawText
+            snap.active_label,   // 2:  PhoneRt1._widgetHeaderRawText
+            snap.footer_hint,    // 3:  PhoneRt1._widgetSubheaderRawText
+            snap.slot_names[0],  // 4:  PhoneRt2._widgetHeaderRawText
+            snap.slot_names[1],  // 5:  PhoneRt2._widgetSubheaderRawText
+            snap.slot_names[2],  // 6:  PhoneRt3._widgetHeaderRawText
+            snap.slot_names[3],  // 7:  PhoneRt3._widgetSubheaderRawText
+            snap.slot_names[4],  // 8:  PhoneRt4._widgetHeaderRawText
+            snap.slot_names[5],  // 9:  PhoneRt4._widgetSubheaderRawText
+            snap.slot_names[6],  // 10: PhoneRt5._widgetHeaderRawText
+            snap.slot_names[7],  // 11: PhoneRt5._widgetSubheaderRawText
+            snap.slot_names[8],  // 12: PhoneRt6._widgetHeaderRawText
+            snap.slot_names[9],  // 13: PhoneRt6._widgetSubheaderRawText
+            snap.slot_names[10], // 14: PhoneRt7._widgetHeaderRawText
+            snap.slot_names[11], // 15: PhoneRt7._widgetSubheaderRawText
+            snap.slot_names[12], // 16: PhoneRt8._widgetHeaderRawText
+            snap.slot_names[13], // 17: PhoneRt8._widgetSubheaderRawText
+            snap.slot_names[14], // 18: PhoneRt9._widgetHeaderRawText
+            snap.slot_names[15], // 19: PhoneRt9._widgetSubheaderRawText
+        };
+        bool rt_dirty = (want_act != s_rt_last_act || want_vis != s_rt_last_vis);
+        if (!rt_dirty) {
+            for (int s = 0; s < kNumRtRawStrings; ++s) {
+                if (s_rt_last_str[s] != want_strs[s]) { rt_dirty = true; break; }
+            }
+        }
+        if (rt_dirty) {
+            // Allocate/ensure raw text slots BEFORE resolving managed model handles m[0..9]
+            // so a GC triggered by ensure_raw_slot can never invalidate m[0..9]!
+            int next_slot_idx[kNumRtRawStrings];
+            for (int s = 0; s < kNumRtRawStrings; ++s) {
+                next_slot_idx[s] = -1;
+                if (s_rt_last_str[s] != want_strs[s]) {
+                    s_rt_str_flip[s] ^= 1;
+                    FakeFwText& ft = s_fw_rt_raw[s][s_rt_str_flip[s]];
+                    std::snprintf(ft.buf, sizeof(ft.buf), "%s", want_strs[s][0] ? want_strs[s] : " ");
+                    const int raw_slot = 70 + s * 2 + s_rt_str_flip[s];
+                    if (ensure_raw_slot(raw_slot, &ft)) {
+                        next_slot_idx[s] = raw_slot;
+                    }
+                }
+            }
+            const uint64_t exp_ty = g_htype.load();
+            void* m[10] = {
+                resolve_typed_handle(g_model_handles[21], exp_ty),
+                resolve_typed_handle(g_model_handles[22], exp_ty),
+                resolve_typed_handle(g_model_handles[23], exp_ty),
+                resolve_typed_handle(g_model_handles[24], exp_ty),
+                resolve_typed_handle(g_model_handles[25], exp_ty),
+                resolve_typed_handle(g_model_handles[26], exp_ty),
+                resolve_typed_handle(g_model_handles[27], exp_ty),
+                resolve_typed_handle(g_model_handles[28], exp_ty),
+                resolve_typed_handle(g_model_handles[29], exp_ty),
+                resolve_typed_handle(g_model_handles[30], exp_ty),
+            };
+            if (m[0] && m[1] && m[2] && m[3] && m[4] && m[5] && m[6] && m[7] && m[8] && m[9]) {
+                void* next_ptrs[kNumRtRawStrings]{};
+                for (int s = 0; s < kNumRtRawStrings; ++s) {
+                    if (next_slot_idx[s] >= 0) {
+                        next_ptrs[s] = ensure_raw_slot(next_slot_idx[s], &s_fw_rt_raw[s][s_rt_str_flip[s]], false);
+                    }
+                }
+                using LockFn = void(__fastcall*)(void*);
+                using SetIntNotifyFn = void(__fastcall*)(uint32_t, void*);
+                void* mtx = reinterpret_cast<void*>(g_game_base + kBindMutexRva);
+                auto notify_fld = reinterpret_cast<SetIntNotifyFn>(g_game_base + 0x44D1200);
+                reinterpret_cast<LockFn>(g_game_base + kBindLockFnRva)(mtx);
+                if (want_act != s_rt_last_act) {
+                    *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(m[0]) + 0x08) = want_act;
+                    notify_fld(kModelHashes[21], static_cast<uint8_t*>(m[0]) + 0x08);
+                    s_rt_last_act = want_act;
+                }
+                if (want_vis != s_rt_last_vis) {
+                    *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(m[0]) + 0x18) = want_vis;
+                    notify_fld(kModelHashes[21], static_cast<uint8_t*>(m[0]) + 0x18);
+                    s_rt_last_vis = want_vis;
+                }
+                for (int s = 0; s < kNumRtRawStrings; ++s) {
+                    if (next_ptrs[s]) {
+                        const int mi = s / 2;
+                        const size_t off = (s & 1) ? 0x20 : 0x10;
+                        bstore(reinterpret_cast<void**>(static_cast<uint8_t*>(m[mi]) + off), next_ptrs[s]);
+                        notify_fld(kModelHashes[21 + mi], static_cast<uint8_t*>(m[mi]) + off);
+                        s_rt_last_str[s] = want_strs[s];
+                    }
+                }
+                reinterpret_cast<LockFn>(g_game_base + kBindUnlockFnRva)(mtx);
             }
         }
     }
@@ -4906,6 +5156,20 @@ void rbf_phone_tick(const PhoneCardState* card, PhoneCardActions* actions_out) {
         force_model_resync.store(true, std::memory_order_release);
         if (g_log) g_log("rbf_phone: initialized all 5 Phone* models (radio_mudclub + native iMedia screen)");
     }
+    // VISE integration: runs every script tick (even before the phone is opened) so iMedia & iHack
+    // register with VISE's phone_app_add before the first home fill.
+    // Note: iMedia focus (g_imedia_focused) is driven exclusively by hk_EvPost (UI thread) so stale
+    // phone_screen_state() snapshots can never clobber focus back to 1 after moving off iMedia onto Settings!
+    if (!diag_no_phone_ui()) {
+        ViseTickResult vise_res{};
+        vise_bridge_tick(g_in_native_app.load(std::memory_order_acquire), g_log, &vise_res);
+        if (vise_res.active && vise_res.ihack_launched) {
+            rbf_phone_trigger_open(3);
+            if (actions_out) {
+                actions_out->open_ihack_pressed = g_ihack_open_req.exchange(false);
+            }
+        }
+    }
     if (g_models_published.load() && g_focus_dirty.exchange(false)) {
         apply_app_focus_sync(g_imedia_focused.load());
     }
@@ -4953,8 +5217,10 @@ void rbf_phone_tick(const PhoneCardState* card, PhoneCardActions* actions_out) {
             ? static_cast<uint32_t>((static_cast<uint64_t>(card->pos_ms) * 512ULL) / card->dur_ms)
             : 0u;
         if (want_prog > 512u) want_prog = 512u;
-        uint32_t want_glyph = !card->widget_enabled ? 0u : (card->active ? 64u : 2u); // 0 hides widget, >=1 shows, <256 keeps Y hotkey off
-        uint32_t want_play_bits = 0x200u | (card->playing ? 0x100u : 0u) | (card->active ? 13u : 0u);
+        uint32_t want_glyph = (!card->widget_enabled || vise_bridge_on_secondary_page())
+            ? 0u : (card->active ? 64u : 2u); // 0 hides widget, >=1 shows, <256 keeps Y hotkey off
+        uint32_t want_play_bits = 0x200u | (card->playing ? 0x100u : 0u) | (card->active ? 13u : 0u)
+                                | (vise_bridge_on_secondary_page() ? 0x1000u : 0u);
         uint32_t want_src_kind = static_cast<uint32_t>(card->source_kind);
         uint32_t want_theme_idx = card->theme_idx % 6u;
         uint32_t want_land = card->detonation_sec ? card->detonation_sec : 5u;
@@ -5392,7 +5658,22 @@ void rbf_phone_tick(const PhoneCardState* card, PhoneCardActions* actions_out) {
             g_log("rbf_probe: APP_LIST cnt=%u cap=%u last15=0x%08X", cnt, dcap, last15);
         }
     }
-    if (!diag_no_phone_ui() && cnt >= 1 && cnt < 30 && valid_ptr(data)) {
+    if (valid_ptr(data) && cnt >= 1 && cnt <= 32) {
+        // Keep WAiNK index up to date even when VISE manages APP_LIST so iHack can launch WAiNK from any page
+        for (uint32_t ai = 0; ai < cnt; ++ai) {
+            uint64_t bi = 0, iti = 0;
+            uint32_t idi = 0;
+            if (safe_rd64(data + 0x28 + static_cast<uint64_t>(ai) * 8, &bi) && valid_ptr(bi) &&
+                safe_rd64(bi + 8, &iti) && valid_ptr(iti) && safe_rd32(iti + 8, &idi)) {
+                if (idi == kWainkAppId) {
+                    g_waink_app_idx.store(ai, std::memory_order_relaxed);
+                    break;
+                }
+            }
+        }
+    }
+
+    if (!diag_no_phone_ui() && !vise_bridge_detected() && cnt >= 1 && cnt < 30 && valid_ptr(data)) {
         // Wait briefly (110ms) when cnt < 14 so the game finishes populating the starter grid before appending
         if (cnt < 14) {
             if (cnt != s_pending_cnt) {
@@ -5697,7 +5978,12 @@ void rbf_phone_on_phone_closed() {
     g_eq_rev_focused.store(false, std::memory_order_release);
     g_eq_screen_open.store(false, std::memory_order_release);
     g_wp_page_open.store(false, std::memory_order_release);
+    g_rt_screen_open.store(false, std::memory_order_release);
     g_back_from_wp_page.store(false, std::memory_order_release);
+    g_back_from_rt_page.store(false, std::memory_order_release);
+    g_rt_mode_focused.store(false, std::memory_order_release);
+    g_rt_list_focused.store(false, std::memory_order_release);
+    ringtone_preview_stop();
     g_am_vol_focused.store(false, std::memory_order_release);
     g_am_scrub_focused.store(false, std::memory_order_release);
     g_am_lyr_focused.store(false, std::memory_order_release);
@@ -5753,6 +6039,7 @@ bool rbf_phone_is_ui_open() {
            g_in_wp_screen.load(std::memory_order_acquire) ||
            g_eq_screen_open.load(std::memory_order_acquire) ||
            g_wp_page_open.load(std::memory_order_acquire) ||
+           g_rt_screen_open.load(std::memory_order_acquire) ||
            g_widget_focused.load(std::memory_order_acquire);
 }
 
@@ -5800,8 +6087,36 @@ bool rbf_phone_wp_page_open() {
 void rbf_phone_close_wp_page() {
     if (g_wp_page_open.exchange(false, std::memory_order_acq_rel)) {
         g_back_from_wp_page.store(true, std::memory_order_release);
+        g_back_from_rt_page.store(false, std::memory_order_release);
         rbf_phone_play_click_sound();
     }
+}
+
+bool rbf_phone_rt_screen_open() {
+    return g_rt_screen_open.load(std::memory_order_acquire);
+}
+
+void rbf_phone_close_rt_screen() {
+    if (g_rt_screen_open.exchange(false, std::memory_order_acq_rel)) {
+        g_back_from_wp_page.store(false, std::memory_order_release);
+        g_back_from_rt_page.store(true, std::memory_order_release);
+        g_rt_mode_focused.store(false, std::memory_order_release);
+        g_rt_list_focused.store(false, std::memory_order_release);
+        ringtone_ui_on_close();
+        rbf_phone_play_click_sound();
+    }
+}
+
+bool rbf_phone_rt_mode_focused() {
+    return g_rt_screen_open.load(std::memory_order_acquire) && g_rt_mode_focused.load(std::memory_order_acquire);
+}
+
+bool rbf_phone_rt_list_focused() {
+    return g_rt_screen_open.load(std::memory_order_acquire) && g_rt_list_focused.load(std::memory_order_acquire);
+}
+
+bool rbf_phone_consume_rt_prefs_dirty() {
+    return g_rt_prefs_dirty.exchange(false, std::memory_order_acq_rel);
 }
 
 void rbf_phone_wp_page_handle_pad(uint16_t pad_btns, bool game_fg, int16_t pad_ly, int16_t pad_lx) {

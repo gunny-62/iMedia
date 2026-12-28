@@ -38,7 +38,9 @@ cl %CXXFLAGS% ^
   src\audio_fx.cpp ^
   src\custom_logo.cpp ^
   src\rbf_phone.cpp ^
+  src\vise_bridge.cpp ^
   src\ihack.cpp ^
+  src\ringtone.cpp ^
   /Fo:build\
 if errorlevel 1 exit /b 1
 
@@ -69,7 +71,9 @@ link /NOLOGO /DLL /OUT:build\iMedia.asi ^
   build\audio_fx.obj ^
   build\custom_logo.obj ^
   build\rbf_phone.obj ^
+  build\vise_bridge.obj ^
   build\ihack.obj ^
+  build\ringtone.obj ^
   build\radio_engine.obj ^
   build\tags.obj ^
   build\youtube.obj ^
